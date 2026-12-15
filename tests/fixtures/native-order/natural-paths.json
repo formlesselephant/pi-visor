@@ -1,0 +1,10 @@
+{
+  "probedAllThree": true,
+  "removeChildCounts": {
+    "abort-text": 0,
+    "provider-error": 0,
+    "abort-toolstream": 0
+  },
+  "tracePath": "/private/tmp/visor-order-1p082xzt/native-order.jsonl",
+  "traceSha256": "00d3766f37448db01de88a429e0f48e395f66c86b0c95567d9f35ca22b2e56a1"
+}

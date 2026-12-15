@@ -1,0 +1,84 @@
+## Working
+▾ ● Run 1 · Working                                                                                             10:04:12
+│ 1m 12s · 1 tool
+│ ● Bash(npm run check)
+│   running
+▴ Collapse · Run 1
+
+## Waiting for permission
+▾ ● Run 1 · Waiting for permission                                                                              10:04:12
+│ 1m 12s · 1 tool
+│ ● Bash(npm run check)
+│   running
+▴ Collapse · Run 1
+
+## Waiting for answer
+▾ ● Run 1 · Waiting for answer                                                                                  10:04:12
+│ 1m 12s · 1 tool
+│ ● Bash(npm run check)
+│   running
+▴ Collapse · Run 1
+
+## Completed (collapsed, tasks + usage)
+▸ ● Run 1 · Completed                                                                                           10:04:12
+  1m 12s · 1 tool · tasks 3/8 · in 1.2k · cache r12k w2.0k · out 320
+
+## Failed (expanded error)
+▾ ● Run 1 · Failed                                                                                              10:04:12
+│ 1m 12s · 1 tool · 1 error
+│ ● Bash(npm test)
+│   ✗ exit 1 · 8s
+│ Assertion failed: expected 2, received 1
+│ Exit code: 1
+▴ Collapse · Run 1
+
+## Cancelled
+▾ ● Run 1 · Cancelled                                                                                           10:04:12
+│ 1m 12s · 1 tool
+│ ● Bash(sleep 30)
+│   Cancelled · 8s
+▴ Collapse · Run 1
+
+## Native edit diff
+▾ ● Run 1 · Completed                                                                                           10:04:12
+│ 1m 12s · 1 tool
+│ ● Edit(example.ts)
+│   Applied edit · 8s
+│ -1 export const enabled = false;
+│ +1 export const enabled = true;
+│ Successfully replaced 1 block(s) in example.ts.
+▴ Collapse · Run 1
+
+## Native image (text-terminal fallback)
+▾ ● Run 1 · Completed                                                                                           10:04:12
+│ 1m 12s · 1 tool
+│ ● Read(pixel.png)
+│   Done
+│
+│ [Image: [image/png] 1x1]
+▴ Collapse · Run 1
+
+## Truncated output
+▾ ● Run 1 · Completed                                                                                           10:04:12
+│ 1m 12s · 1 tool
+│ ● Bash(find src -type f)
+│   3 lines · 8s
+│ src/main.ts
+│ src/model.ts
+│ (output truncated)
+▴ Collapse · Run 1
+
+## /visor errors
+▾ ● Run 1 · Completed                                                                                           10:04:12
+│ 1m 12s · 2 tools · 1 error
+│ ● Bash(exit 2)
+│   ✗ exit 2 · 8s
+│ Permission denied
+│ Exit code: 2
+▴ Collapse · Run 1 (errors only)
+
+## No-tool lightweight summary
+Completed · 1m 12s · in 1.2k · out 320
+
+## Historical thinking (unknown time, estimated tokens)
+● Thought · ~1.3k out

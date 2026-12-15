@@ -1,0 +1,49 @@
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { PiHost } from "./src/pi-host.js";
+
+const visorActions = ["toggle", "open", "close", "errors"] as const;
+type VisorAction = (typeof visorActions)[number];
+
+// ── Extension entry ──────────────────────────────────────────────────────────
+// One Visor instance per extension load. No globalThis singletons: /reload builds a fresh
+// instance and the previous one has already unwound its patches on session_shutdown.
+export default function visorExtension(pi: ExtensionAPI): void {
+  const host = new PiHost();
+  try {
+    host.install(pi);
+  } catch (error) {
+    // Host install failed part-way: PiHost already unwound its earlier steps.
+    try { console.error("pi-visor: host install failed", error); } catch {}
+  }
+
+  pi.on("session_start", () => {
+    if (!host.retryThinking()) setTimeout(() => host.retryThinking(), 800);
+  });
+
+  pi.registerCommand("visor", {
+    description: "Toggle or inspect Pi Visor run groups: /visor [toggle|open|close|errors]",
+    getArgumentCompletions: (prefix) => {
+      const trimmed = prefix.trim().toLowerCase();
+      return visorActions
+        .filter((item) => item.startsWith(trimmed))
+        .map((item) => ({ value: item, label: item }));
+    },
+    handler: async (args, ctx) => {
+      const token = args.trim().toLowerCase() || "toggle";
+      if (!visorActions.includes(token as VisorAction)) {
+        ctx.ui.notify("Usage: /visor [toggle|open|close|errors]", "info");
+        return;
+      }
+      const affected = host.grouping.control(token as VisorAction);
+      host.thinking.tui?.requestRender();
+      if (!affected) {
+        ctx.ui.notify("pi-visor: no grouped tool runs in current transcript", "info");
+      }
+    },
+  });
+
+  pi.on("session_shutdown", () => {
+    host.thinking.clearTui();
+    host.dispose();
+  });
+}
