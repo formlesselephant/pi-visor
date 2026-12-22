@@ -4,7 +4,7 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { compactResult, extractToolText, formatDurShort, formatTokensShort, themeFg, wrapPlain } from "../src/format.js";
+import { compactResult, extractToolText, formatDurShort, formatTokensShort, renderSimpleMarkdown, themeFg, wrapPlain } from "../src/format.js";
 
 const asResult = (text: string, details?: unknown) => ({
 	content: [{ type: "text", text }],
@@ -117,6 +117,27 @@ test("wrapPlain breaks on spaces and preserves paragraphs", () => {
 
 test("wrapPlain hard-breaks a word longer than the width", () => {
 	assert.ok(wrapPlain("x".repeat(25), 10).every((l) => l.length <= 10));
+});
+
+test("wrapPlain wraps wide CJK text by display width", () => {
+	const wrapped = wrapPlain("你好世界测试文本", 8);
+	assert.deepEqual(wrapped, ["你好世界", "测试文本"]);
+});
+
+test("renderSimpleMarkdown styles headings, bold, italic, inline code, links and fences", () => {
+	const fg = (color: string, s: string) => `<${color}>${s}</${color}>`;
+	const out = renderSimpleMarkdown(
+		"# Title\n**bold** and *italic* and `code` and [doc](https://example.com)\n```js\nconst a = 1;\n```",
+		fg,
+	);
+	assert.ok(out.includes("\x1b[1m<muted>Title</muted>\x1b[22m"));
+	assert.ok(out.includes("\x1b[1m<muted>bold</muted>\x1b[22m"));
+	assert.ok(out.includes("\x1b[3m<dim>italic</dim>\x1b[23m"));
+	assert.ok(out.includes("<muted>code</muted>"));
+	assert.ok(out.includes("<muted>doc</muted><dim> (https://example.com)</dim>"));
+	assert.ok(out.includes("<muted>const a = 1;</muted>"));
+	assert.ok(!out.includes("```"));
+	assert.ok(!out.includes("**bold**"));
 });
 
 test("themeFg invokes fg as a method — Pi's fg reads instance state", () => {

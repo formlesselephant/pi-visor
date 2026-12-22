@@ -37,6 +37,34 @@ function modelTokens(usage: RunUsage): RunTokens | undefined {
   return { input, cache, output, cacheWrite: usage.cacheWrite && usage.cacheWrite > 0 ? usage.cacheWrite : undefined };
 }
 
+/** Native or custom summary boxes with background padding inside a Run frame. */
+function isBoxedRow(component: Component): boolean {
+  const cName = component.constructor?.name;
+  if (
+    cName === "CompactionSummaryMessageComponent" ||
+    cName === "BranchSummaryMessageComponent" ||
+    cName === "CompactedHistoryNoticeComponent"
+  ) {
+    return true;
+  }
+  if (cName === "CustomMessageComponent") {
+    const custom = (component as { customComponent?: Component }).customComponent;
+    return custom ? isBoxedRow(custom) : true;
+  }
+  if (cName === "Box") {
+    const padY = (component as { paddingY?: unknown }).paddingY;
+    return typeof padY === "number" && padY > 0;
+  }
+  return false;
+}
+
+/** Ensure trailing background paint cannot bleed into RunGroup's symmetric right gutter. */
+function closeBg(line: string): string {
+  if (!/\x1b\[(?:4[0-9]|10[0-9]|48;)/.test(line)) return line;
+  if (/\x1b\[(?:0|49)m$/.test(line)) return line;
+  return line + "\x1b[49m";
+}
+
 /** Bounded frame, native mouse routing and independent two-layer state. */
 export class RunGroup extends Container {
   readonly __visorRunGroup = true;
@@ -270,7 +298,7 @@ export class RunGroup extends Container {
     const primary = event.type === "click" && event.button === "left";
     const row = this.expanded ? this.layout.find((entry) => event.y >= entry.start && event.y < entry.start + entry.height) : undefined;
     if (row) {
-      if (event.x < 2 || event.x >= event.width) return undefined;
+      if (event.x < 2 || event.x >= 2 + row.width) return undefined;
       const local = { ...event, x: event.x - 2, y: event.y - row.start, width: row.width, height: row.height };
       if (row.child instanceof ToolRunChild) {
         if (primary && row.child.presentation.errorFocus && row.child.presentation.errorTruncated) {
@@ -331,10 +359,13 @@ export class RunGroup extends Container {
     if (this.errorFilter && !counts.errors) this.errorFilter = false;
     const t = this.theme();
     const w = Math.max(1, Math.floor(width));
-    const innerWidth = Math.max(1, w - 2);
-    // Keep a two-column gutter for layout. The expanded guide is painted below, without changing child caches or hit geometry.
     const INDENT = 2;
-    const bar = (line: string) => " ".repeat(INDENT) + fitLine(line, innerWidth);
+    const RIGHT_PAD = 2;
+    const rightPad = w > INDENT + RIGHT_PAD ? RIGHT_PAD : 0;
+    const innerWidth = Math.max(1, w - INDENT - rightPad);
+    // Keep a two-column left gutter and matching right margin for all frame content.
+    // The expanded guide replaces only column zero, without changing child caches or hit geometry.
+    const bar = (line: string) => " ".repeat(INDENT) + fitLine(line, innerWidth) + " ".repeat(Math.max(0, w - INDENT - innerWidth));
     const endBar = bar;
     // Every fact on row 1 and row 2 comes from the model. Status words follow run-model's `statusWord` (request
     // outcome only: a failed tool never makes the whole Run "Failed").
@@ -356,7 +387,7 @@ export class RunGroup extends Container {
     const buildBlock = (arrow: string) => {
       const cached = settled ? this.blocks.get(arrow) : undefined;
       if (cached && cached.key === key && cached.theme === t) return cached;
-      const parts = statusParts(t, state, w, innerWidth);
+      const parts = statusParts(t, state, Math.max(1, w - rightPad), innerWidth);
       const firstLines = parts.first(arrow).map((line) => fitLine(line, w));
       const restLines = parts.rest.map((line) => bar(line));
       const lines = [...firstLines, ...restLines];
@@ -377,26 +408,41 @@ export class RunGroup extends Container {
     for (let row = 0; row < lines.length; row++) this.parentMouseRows.add(row);
     if (this.expanded) {
       let previousKind: RunChild["kind"] | undefined;
+      let lastWasBoxed = false;
       const visibleEntries = this.errorFilter
         ? this.entries.filter((child) => child instanceof ToolRunChild && child.failed)
         : this.entries;
       for (const [index, child] of visibleEntries.entries()) {
         const notice = this.noticeLayout?.spacers.get(child.component);
         if (notice && visibleEntries[index + 1]?.component === notice) continue;
-        const childLines = this.linesFor(child, innerWidth, t, w, bar);
+        // Pi adds standalone Spacer(1) rows before compaction/branch summary boxes; RunGroup
+        // already inserts one blank separator row around non-tool rows. Keep unpaired spacers intact.
+        const nextChild = visibleEntries[index + 1];
+        const nextIsSummaryBox = nextChild?.kind === "row" && isBoxedRow(nextChild.component);
+        if (
+          child.kind === "row" &&
+          child.component.constructor?.name === "Spacer" &&
+          (child.component as { lines?: unknown }).lines === 1 &&
+          nextIsSummaryBox
+        ) continue;
+        const boxed = child.kind === "row" && isBoxedRow(child.component);
+        const childBar = boxed ? (line: string) => bar(closeBg(line)) : bar;
+        const childLines = this.linesFor(child, innerWidth, t, w, childBar);
         if (!childLines.length) continue;
-        if (previousKind && (previousKind !== "tool" || child.kind !== "tool")) lines.push(bar(""));
+        if (previousKind ? (previousKind !== "tool" || child.kind !== "tool") : boxed) lines.push(bar(""));
         this.layout.push({ child, start: lines.length, height: childLines.length, width: innerWidth });
         // Child renderers own wrapping/background; linesFor reuses only settled frames.
         lines.push(...childLines);
         previousKind = child.kind;
+        lastWasBoxed = boxed;
       }
+      if (lastWasBoxed) lines.push(bar(""));
       this.parentMouseRows.add(lines.length);
       const footerLabel = this.errorFilter
         ? `Collapse · Run ${this.model.index} (errors only)`
         : `Collapse · Run ${this.model.index}`;
       const collapse = `${t.fg("accent", "▴")} ${t.fg("muted", footerLabel)}`;
-      lines.push(fitLine(collapse, w));
+      lines.push(fitLine(truncateToWidth(collapse, Math.max(1, w - rightPad), "…"), w));
       // Gate 2 revision: a continuous guide connects the aligned header/footer arrows.
       // Replace only the first gutter space; native output, row counts and mouse coordinates stay untouched.
       const guide = t.fg("borderMuted", "│");

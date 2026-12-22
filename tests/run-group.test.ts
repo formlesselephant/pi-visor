@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { before, test } from "node:test";
 import * as Pi from "@earendil-works/pi-coding-agent";
-import { Text, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
+import { Box, Container, Spacer, Text, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { RunGroup } from "../src/run-group.js";
 import { RunGroup as BaselineRunGroup } from "./fixtures/baseline-run-group.js";
 import { CommentaryRunChild } from "../src/run-child.js";
@@ -134,10 +134,10 @@ test("ordinary Pi edit footer and dot follow execution, not argument streaming",
     assert.ok(rows[0].includes(theme.fg(dot, "●")));
     assert.deepEqual(plain(rows).map((line) => line.trim()), ["● Edit(synthetic.txt)", footer]);
   };
-  check("dim", "pending");
+  check("text", "pending");
   now += 5_000;
   edit.setArgsComplete();
-  check("dim", "pending");
+  check("text", "pending");
   edit.markExecutionStarted();
   check("text", "running");
   now += 1_250;
@@ -177,7 +177,7 @@ test("commentary state is per group instance, native final text and thinking con
   assert.match(open[0], /^● Commentary \*\*Trace\*\*/);
   assert.equal(open[1], "  2 lines · 2s");
   assert.match(open[2], /Thought/);
-  assert.equal(open[3], "**Trace** the source.");
+  assert.equal(open[3], "  **Trace** the source.");
   assert.ok(view.render(80)[3].includes(themeModule.theme.getFgAnsi("muted")));
   assert.equal((inside as unknown as { setExpanded(v: boolean): void }).setExpanded, nativeExpanded);
   const other = new CommentaryRunChild(new Pi.AssistantMessageComponent(message("Other commentary")), currentTheme);
@@ -198,7 +198,7 @@ test("commentary open form and supplied partial timing retain exact rows at 80 a
     const note = new CommentaryRunChild(new Pi.AssistantMessageComponent(message("First note line.\nSecond note line.")), currentTheme, { timestamp: start });
     note.setGroupExpanded(true);
     assert.deepEqual(plain(note.render(width)).map((line) => line.trimEnd()), [
-      "● Commentary First note line.", "  2 lines", "First note line.", "Second note line.",
+      "● Commentary First note line.", "  2 lines", "  First note line.", "  Second note line.",
     ]);
     note.setMetadata({ timestamp: NaN, durationMs: 2000 });
     assert.equal(plain(note.render(width))[1].trimEnd(), "  2 lines · 2s");
@@ -238,9 +238,78 @@ test("commentary aligns to full innerWidth and computes thought row geometry", (
   assert.ok(rows.every((line) => visibleWidth(line) <= width));
   const thought = note.thoughtLayout(width)[0];
   assert.equal(thought.start, plain(rows).slice(0, thought.start).length);
-  assert.equal(thought.height, thought.component.render(width).length);
+  assert.equal(thought.x, 2);
+  assert.equal(thought.height, thought.component.render(thought.width).length);
   assert.match(stripTerminalSequences(rows[thought.start]), /Thought/);
   assert.ok(plain(rows).some((line) => line.includes("…")));
+});
+
+test("standalone Spacer(1) and CustomMessageComponent leading spacer do not double-space compaction boxes", () => {
+  const bg = (s: string) => `\x1b[48;5;236m${s}\x1b[49m`;
+  const hasBg = (line: string) => line.includes("\x1b[48;5;236m");
+  const trailingBgClean = (line: string) => {
+    const lastBg = line.lastIndexOf("\x1b[48;5;236m");
+    const lastReset = Math.max(line.lastIndexOf("\x1b[49m"), line.lastIndexOf("\x1b[0m"));
+    return lastBg >= 0 && lastReset > lastBg && line.endsWith("  ");
+  };
+
+  // Middle box preceded by custom message + standalone Spacer(1) and followed by a tool.
+  const mid = new RunGroup({ index: 1 }, currentTheme, true);
+  mid.addTool(tool("edit", { path: "a.ts" }, "done"));
+  const custom = new Container();
+  custom.addChild(new Spacer(1));
+  custom.addChild(new Text("Smart compact applied", 0, 0));
+  mid.addRow(custom);
+  mid.addRow(new Spacer(1));
+  const box = new Box(1, 1, bg);
+  box.addChild(new Text("[compaction]", 0, 0));
+  mid.addRow(box);
+  mid.addTool(tool("edit", { path: "b.ts" }, "done"));
+  const raw = mid.render(80);
+  const lines = plain(raw);
+  const compactIndex = lines.findIndex((line) => line.includes("[compaction]"));
+  assert.ok(compactIndex >= 3);
+  assert.ok(hasBg(raw[compactIndex - 1]));
+  assert.ok(hasBg(raw[compactIndex + 1]));
+  // Symmetric horizontal margins: 2 cols left ("│ ") and 2 cols right ("  " without bg).
+  assert.ok(trailingBgClean(raw[compactIndex]), "box row leaves 2 uncolored columns on the right");
+  assert.ok(trailingBgClean(raw[compactIndex - 1]), "box top padding leaves 2 uncolored columns on the right");
+  assert.ok(trailingBgClean(raw[compactIndex + 1]), "box bottom padding leaves 2 uncolored columns on the right");
+  assert.equal(lines[compactIndex].length, 80);
+  // Exactly one blank separator row above and below the box.
+  assert.equal(lines[compactIndex - 2].trim(), "│");
+  assert.ok(lines[compactIndex - 3].includes("Smart compact applied"));
+  assert.equal(lines[compactIndex + 2].trim(), "│");
+  assert.ok(lines[compactIndex + 3].includes("Edit(b.ts)"));
+
+  // Trailing box right before Collapse · Run N keeps symmetric top/bottom blank rows.
+  const trailing = new RunGroup({ index: 4 }, currentTheme, true);
+  trailing.addTool(tool("edit", { path: "c.ts" }, "done"));
+  const tailBox = new Box(2, 1, bg);
+  tailBox.addChild(new Text("[smart-compact-context]", 0, 0));
+  trailing.addRow(tailBox);
+  const tailRaw = trailing.render(80);
+  const tailLines = plain(tailRaw);
+  const tailIdx = tailLines.findIndex((line) => line.includes("[smart-compact-context]"));
+  assert.equal(tailLines[tailIdx - 2].trim(), "│");
+  assert.equal(tailLines[tailIdx + 2].trim(), "│");
+  assert.ok(tailLines[tailIdx + 3].startsWith("▴ Collapse · Run 4"));
+  assert.ok(trailingBgClean(tailRaw[tailIdx]));
+
+  // Leading box right after metadata row keeps symmetric top/bottom blank rows.
+  const leading = new RunGroup({ index: 2 }, currentTheme, true);
+  const headBox = new Box(2, 1, bg);
+  headBox.addChild(new Text("[branch]", 0, 0));
+  leading.addRow(headBox);
+  leading.addTool(tool("edit", { path: "d.ts" }, "done"));
+  const headRaw = leading.render(80);
+  const headLines = plain(headRaw);
+  const headIdx = headLines.findIndex((line) => line.includes("[branch]"));
+  assert.equal(headLines[headIdx - 2].trim(), "│");
+  assert.ok(headLines[headIdx - 3].includes("1 tool"));
+  assert.equal(headLines[headIdx + 2].trim(), "│");
+  assert.ok(headLines[headIdx + 3].includes("Edit(d.ts)"));
+  assert.ok(trailingBgClean(headRaw[headIdx]));
 });
 
 test("settled children cache by width, revision and current theme; live updates do not repaint siblings", () => {
@@ -390,7 +459,7 @@ test("framed cache uses post-render revisions, normalized inner/outer widths and
   const cache = (group as unknown as { cache: WeakMap<object, { width: number; frameWidth: number; revision: number; framedLines: string[] }> }).cache;
   const first = cache.get(child)!;
   assert.equal(first.revision, child.revision);
-  assert.equal(first.width, 78); assert.equal(first.frameWidth, 80);
+  assert.equal(first.width, 76); assert.equal(first.frameWidth, 80);
   group.render(80);
   assert.equal(renders, 1); assert.equal(cache.get(child)!.framedLines, first.framedLines);
   group.render(1); const narrow = { ...cache.get(child)! };
@@ -464,7 +533,7 @@ test("narrow widths wrap parent metadata, truncate calls and have no inner viewp
     const lines = group.render(width);
     assert.ok(lines.every((line) => visibleWidth(line) <= width));
     if (width < 80) assert.ok(plain(lines).some((line) => line.includes("…")));
-    assert.equal(group.childRows[0].width, width - 2);
+    assert.equal(group.childRows[0].width, width - 4);
   }
   assert.ok(!group.children.some((child) => child.constructor.name === "ScrollView"));
 });

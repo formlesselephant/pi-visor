@@ -12,6 +12,11 @@ export const EXCLUDED = new Set<string>();
 
 const ERROR_TAIL_THRESHOLD = 12;
 const ERROR_TAIL_LINES = 10;
+const BODY_INDENT = "  ";
+
+function indentBody(lines: string[]): string[] {
+  return lines.map((line) => (line ? BODY_INDENT + line : line));
+}
 
 export type CallRenderer = (args: unknown, theme: unknown, context: unknown) => unknown;
 export type ResultRenderer = (result: unknown, options: unknown, theme: unknown, context: unknown) => unknown;
@@ -44,7 +49,7 @@ function formatGroupCallLine(
   const t = theme as ThemeLike;
   const phase = groupToolPhase(context, presentation);
   const dotChar = phase === "failed" ? "✗" : "●";
-  const dotColor = phase === "running" ? "text" : "dim";
+  const dotColor = phase === "running" || phase === "pending" ? "text" : "dim";
   const displayName = formatToolDisplayName(name);
   const summary = toolArgSummary(name, (args as Record<string, unknown>) ?? {});
   const head = `${t.fg(dotColor, dotChar)} ${t.fg("text", t.bold(displayName))}`;
@@ -66,17 +71,18 @@ function groupedResult(
         presentation.errorTruncated = false;
         return wrapTextWithAnsi(settledFooter, width);
       }
-      const lines = body(width, isError);
+      const bodyWidth = Math.max(1, width - BODY_INDENT.length);
+      const lines = body(bodyWidth, isError);
       while (lines.length && !stripAnsi(lines[lines.length - 1]).trim()) lines.pop();
       if (isError && presentation.errorFocus && lines.length > ERROR_TAIL_THRESHOLD) {
         presentation.errorTruncated = true;
         const tail = lines.slice(-ERROR_TAIL_LINES);
         const note = `last ${tail.length}/${lines.length} lines (click for all)`;
         const footer = groupFooter(result, context, theme, presentation, note);
-        return [...wrapTextWithAnsi(footer, width), ...tail];
+        return [...wrapTextWithAnsi(footer, width), ...indentBody(tail)];
       }
       presentation.errorTruncated = false;
-      return [...wrapTextWithAnsi(settledFooter, width), ...lines];
+      return [...wrapTextWithAnsi(settledFooter, width), ...indentBody(lines)];
     },
     invalidate() {},
   };
@@ -144,7 +150,7 @@ export function createResultRenderer(presentation?: GroupToolPresentation): Resu
     if (!opts?.expanded) return collapsedBlock(t, result, text, startedAt, dur);
     const ts = formatTime(startedAt);
     const isError = Boolean((context as { isError?: boolean } | undefined)?.isError || (result as { isError?: boolean } | undefined)?.isError);
-    const body = (text ? text.split("\n") : []).map((l) => t.fg(isError ? "error" : "dim", l)).join("\n");
+    const body = (text ? text.split("\n") : []).map((l) => (l ? BODY_INDENT + t.fg(isError ? "error" : "dim", l) : "")).join("\n");
     const footer = ts ? t.fg("dim", `\n— ${ts}`) + (dur ? t.fg("muted", ` • ${dur}`) : "") : "";
     return new Text(body + footer, 0, 0);
   };
@@ -205,18 +211,19 @@ export function createPassthroughResultRenderer(orig: ResultRenderer | undefined
     const ts = formatTime(startedAt);
     const timing = [ts && t.fg("dim", ts), dur && t.fg("muted", dur)].filter(Boolean).join(" • ");
     const footer = timing ? [t.fg("dim", "— ") + timing] : [];
-    const rawBody = () => (extractToolText(result) || "").split("\n").map((l) => t.fg("dim", l));
+    const rawBody = () => (extractToolText(result) || "").split("\n").map((l) => (l ? BODY_INDENT + t.fg("dim", l) : ""));
     if (!origOut || typeof (origOut as { render?: unknown }).render !== "function") {
       return new Text([...rawBody(), ...footer].join("\n"), 0, 0);
     }
     return keepNative({
       render: (width: number) => {
         let lines: string[] = [];
-        try { lines = (origOut as { render: (w: number) => string[] }).render(width) ?? []; } catch {}
+        try { lines = (origOut as { render: (w: number) => string[] }).render(Math.max(1, width - BODY_INDENT.length)) ?? []; } catch {}
         // Pi 0.99's edit diff and write content live in the CALL component, so
         // the native result can legitimately be empty. Substitute raw text when the
         // expansion would otherwise be empty, so we never hide the output.
         if (lines.every((l) => !stripAnsi(l).trim())) lines = rawBody();
+        else lines = indentBody(lines);
         return [...lines, ...footer];
       },
       invalidate() { try { (origOut as { invalidate?: () => void }).invalidate?.(); } catch {} },
@@ -269,7 +276,10 @@ export function withTiming(
           return [
             truncateToWidth(header, width, "…"),
             ...(!presentation.hasResult
-              ? [unsettledFooter(theme, context, presentation), ...(ctx?.expanded ? presentation.callBody!(width) : [])]
+              ? [
+                  unsettledFooter(theme, context, presentation),
+                  ...(ctx?.expanded ? indentBody(presentation.callBody!(Math.max(1, width - BODY_INDENT.length))) : []),
+                ]
               : []),
           ];
         }

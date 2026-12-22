@@ -201,12 +201,17 @@ export class CommentaryRunChild extends RevisionObserver implements RunChild {
     // Tool-only messages add no row. Thought-only messages expose exactly the
     // existing managed thought component, with its own expansion meaning.
     const rows: Array<{ component: ThoughtLine; start: number; height: number; width: number; x: number }> = [];
-    const thoughts = (contentWidth: number, start: number, x: number) => this.thoughtLines.flatMap((component) => {
-      const lines = component.renderInFrame ? component.renderInFrame(contentWidth) : component.render(contentWidth);
-      rows.push({ component, start, height: lines.length, width: contentWidth, x });
-      start += lines.length;
-      return lines;
-    });
+    const thoughts = (availableWidth: number, start: number, x: number) => {
+      const pad = x > 0 ? " ".repeat(x) : "";
+      const innerWidth = Math.max(1, availableWidth - x);
+      return this.thoughtLines.flatMap((component) => {
+        const raw = component.renderInFrame ? component.renderInFrame(innerWidth) : component.render(innerWidth);
+        const lines = pad ? raw.map((line) => (line ? pad + line : line)) : raw;
+        rows.push({ component, start, height: lines.length, width: innerWidth, x });
+        start += lines.length;
+        return lines;
+      });
+    };
     if (this.kind === "row") {
       const lines = thoughts(width, 0, 0);
       this.thoughtCache = { width, revision: this.revision, rows };
@@ -219,8 +224,10 @@ export class CommentaryRunChild extends RevisionObserver implements RunChild {
     const contentWidth = Math.max(1, width);
     const lines = [truncateToWidth(header, contentWidth, "…"), ...wrapTextWithAnsi(this.footer(), contentWidth)];
     if (this.expanded) {
-      lines.push(...thoughts(contentWidth, lines.length, 0));
-      lines.push(...wrapTextWithAnsi(t.fg("muted", text), contentWidth));
+      const bodyIndent = "  ";
+      const bodyWidth = Math.max(1, contentWidth - bodyIndent.length);
+      lines.push(...thoughts(contentWidth, lines.length, bodyIndent.length));
+      lines.push(...wrapTextWithAnsi(t.fg("muted", text), bodyWidth).map((line) => (line ? bodyIndent + line : line)));
     }
     this.thoughtCache = { width, revision: this.revision, rows };
     return lines;
@@ -237,7 +244,21 @@ export class AuxiliaryRunChild extends RevisionObserver implements RunChild {
   readonly failed = false;
   readonly stopped = false;
   constructor(readonly component: Component) { super(); this.observe(component, ["invalidate"]); }
-  render(width: number): readonly string[] { return this.component.render(width); }
+  render(width: number): readonly string[] {
+    const lines = this.component.render(width);
+    // Strip an uncolored leading Spacer(1) inside containers like CustomMessageComponent so
+    // RunGroup's own separator never stacks into a double blank row. Keep padded boxes intact.
+    const firstChild = (this.component as { children?: Component[] }).children?.[0];
+    if (
+      firstChild?.constructor?.name === "Spacer" &&
+      lines.length > 0 &&
+      !stripAnsi(lines[0]).trim() &&
+      !/\x1b\[(?:4[0-9]|10[0-9]|48;)/.test(lines[0])
+    ) {
+      return lines.slice(1);
+    }
+    return lines;
+  }
   invalidate(): void { this.component.invalidate(); }
   detach(): void { this.restore(); }
 }

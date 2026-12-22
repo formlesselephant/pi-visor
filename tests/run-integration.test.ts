@@ -505,14 +505,14 @@ test("consecutive native warnings keep wrapped native rows and share one separat
   try {
     mode.showWarning(warningBody); mode.showWarning("second synthetic warning");
     const width = 30, rows = group.render(width);
-    const first = group.entries[2].component.render(width - 2);
-    const second = group.entries[4].component.render(width - 2);
+    const first = group.entries[2].component.render(width - 4);
+    const second = group.entries[4].component.render(width - 4);
     assert.ok(first.length > 1);
-    const start = rows.findIndex((line) => withoutGuide(line) === first[0]);
+    const start = rows.findIndex((line) => withoutGuide(line).slice(0, -2) === first[0]);
     assert.ok(start >= 0);
-    assert.deepEqual(rows.slice(start, start + first.length).map(withoutGuide), first);
+    assert.deepEqual(rows.slice(start, start + first.length).map((line) => withoutGuide(line).slice(0, -2)), first);
     assert.equal(warningLines([rows[start + first.length]])[0], "");
-    assert.deepEqual(rows.slice(start + first.length + 1, start + first.length + 1 + second.length).map(withoutGuide), second);
+    assert.deepEqual(rows.slice(start + first.length + 1, start + first.length + 1 + second.length).map((line) => withoutGuide(line).slice(0, -2)), second);
   } finally { grouping.dispose(); }
 });
 

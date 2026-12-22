@@ -1294,8 +1294,8 @@ test("live Pi tools: streamed Edit waits on its own clock while Bash runs; termi
     const edit = { type: "toolCall", id: "edit-wait", name: "edit", arguments: {} };
     message.content.push(edit);
     await h.dispatch("message_update", { message, assistantMessageEvent: { type: "toolcall_start", contentIndex: 0 } });
-    assertTool("Edit", "dim", "pending · 0s");
-    t.mock.timers.tick(999); assertTool("Edit", "dim", "pending · 0s");
+    assertTool("Edit", "text", "pending · 0s");
+    t.mock.timers.tick(999); assertTool("Edit", "text", "pending · 0s");
     edit.arguments = { path: "fixture.txt", edits: [{ oldText: "before", newText: "after" }] };
     await h.dispatch("message_update", { message, assistantMessageEvent: { type: "toolcall_delta", contentIndex: 0 } });
     await h.dispatch("message_end", { message: { ...message, stopReason: "toolUse" } }); // native setArgsComplete and preview
@@ -1305,9 +1305,9 @@ test("live Pi tools: streamed Edit waits on its own clock while Bash runs; termi
     const beforeTick = paints.length;
     t.mock.timers.tick(1);
     assert.ok(paints.slice(beforeTick).some((frame) => frame.includes("pending · 1s")), "shared timer actually repaints without deltas");
-    assertTool("Edit", "dim", "pending · 1s");
+    assertTool("Edit", "text", "pending · 1s");
     assertTool("Bash", "text", "running · 1s");
-    t.mock.timers.tick(4_000); assertTool("Edit", "dim", "pending · 5s");
+    t.mock.timers.tick(4_000); assertTool("Edit", "text", "pending · 5s");
     assertTool("Bash", "text", "running · 5s");
     assert.equal(h.controller.frames.length, 1);
     await start(edit.id, "edit", edit.arguments);

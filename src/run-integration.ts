@@ -1549,17 +1549,15 @@ export class RunGrouping {
         return typeof value === "number" && Number.isFinite(value) ? value : 2;
       };
       const syncComponentPad = (child: object, target: number) => {
-        const componentName = name(child);
-        if (["AssistantMessageComponent", "CustomMessageComponent", "UserMessageComponent"].includes(componentName)) {
-          const current = (child as { outputPad?: unknown }).outputPad;
-          if (current !== target && typeof (child as { setOutputPad?: unknown }).setOutputPad === "function") {
-            (child as { setOutputPad(value: number): void }).setOutputPad(target);
-          }
-        } else if (componentName === "CompactedHistoryNoticeComponent") {
-          const current = (child as { paddingX?: unknown }).paddingX;
-          if (current !== target && typeof (child as { setOutputPad?: unknown }).setOutputPad === "function") {
-            (child as { setOutputPad(value: number): void }).setOutputPad(target);
-          }
+        const candidate = child as { outputPad?: unknown; paddingX?: unknown; setOutputPad?: unknown };
+        if (typeof candidate.setOutputPad !== "function") return;
+        const current = typeof candidate.outputPad === "number"
+          ? candidate.outputPad
+          : typeof candidate.paddingX === "number"
+            ? candidate.paddingX
+            : undefined;
+        if (current !== target) {
+          (candidate as { setOutputPad(value: number): void }).setOutputPad(target);
         }
       };
       const paddingDescriptor = Object.getOwnPropertyDescriptor(mode, "outputPad");

@@ -1,4 +1,5 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { loadThemeModule } from "./pi-modules.js";
 
 /**
@@ -44,24 +45,75 @@ export function stripAnsi(s: string): string {
   return s.replace(/\x1b\[[0-9;]*m/g, "");
 }
 
-/** Word-wrap unstyled text. Used for the expanded thinking body. */
+/** Wrap text by terminal display width (handles wide CJK chars and ANSI SGR). */
 export function wrapPlain(text: string, width: number): string[] {
+  const safeWidth = Math.max(1, width);
   const out: string[] = [];
   for (const raw of text.split("\n")) {
-    let line = raw;
-    if (line.length <= width) {
-      out.push(line);
+    if (!raw) {
+      out.push("");
       continue;
     }
-    while (line.length > width) {
-      let cut = line.lastIndexOf(" ", width);
-      if (cut <= 0) cut = width;
-      out.push(line.slice(0, cut));
-      line = line.slice(cut).replace(/^\s+/, "");
-    }
-    if (line) out.push(line);
+    out.push(...wrapTextWithAnsi(raw, safeWidth));
   }
   return out;
+}
+
+/** Lightweight inline/block markdown styling for expanded thought blocks (no full AST). */
+export function renderSimpleMarkdown(
+  text: string,
+  fg: (color: string, s: string) => string,
+): string {
+  const renderInline = (line: string, baseColor: "dim" | "muted", boldBase = false): string => {
+    const out: string[] = [];
+    const base = (s: string) => {
+      if (!s) return "";
+      const colored = fg(baseColor, s);
+      return boldBase ? `\x1b[1m${colored}\x1b[22m` : colored;
+    };
+    const tokenRe = /`([^`\n]+)`|\[([^\]\n]+)\]\(([^)\n]+)\)|\*\*([^*\n]+?)\*\*|__([^_\n]+?)__|(?<!\w)\*([^\s*](?:[^*\n]*?[^\s*])?)\*(?!\w)/g;
+    let last = 0;
+    let match: RegExpExecArray | null;
+    while ((match = tokenRe.exec(line)) !== null) {
+      if (match.index > last) out.push(base(line.slice(last, match.index)));
+      if (match[1] !== undefined) {
+        out.push(fg("muted", match[1]));
+      } else if (match[2] !== undefined && match[3] !== undefined) {
+        out.push(fg("muted", match[2]) + base(` (${match[3]})`));
+      } else if (match[4] !== undefined || match[5] !== undefined) {
+        out.push(`\x1b[1m${fg("muted", match[4] ?? match[5])}\x1b[22m`);
+      } else if (match[6] !== undefined) {
+        out.push(`\x1b[3m${base(match[6])}\x1b[23m`);
+      }
+      last = tokenRe.lastIndex;
+    }
+    if (last < line.length) out.push(base(line.slice(last)));
+    return out.join("");
+  };
+
+  let inFence = false;
+  const rendered: string[] = [];
+  for (const raw of text.split("\n")) {
+    if (/^\s*```/.test(raw)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) {
+      rendered.push(raw ? fg("muted", raw) : "");
+      continue;
+    }
+    if (!raw) {
+      rendered.push("");
+      continue;
+    }
+    const heading = /^\s{0,3}(#{1,6})\s+(.*)$/.exec(raw);
+    if (heading) {
+      rendered.push(renderInline(heading[2], "muted", true));
+      continue;
+    }
+    rendered.push(renderInline(raw, "dim", false));
+  }
+  return rendered.join("\n");
 }
 
 type ThemeLike = { fg: (color: string, s: string) => string };

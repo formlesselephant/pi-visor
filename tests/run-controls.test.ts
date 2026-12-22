@@ -385,10 +385,9 @@ test("Column-2 alignment: outputPad promotes 1->2, frame thought rows stay at Co
   const groupLines = controller.frames[0].group.render(80).map(stripTerminal).map((l) => l.trimEnd());
   const framedThoughtRows = groupLines.filter((l) => l.includes("● Thought"));
   assert.equal(framedThoughtRows.length, 2, `renders both thought-only row and note thought line, got: ${JSON.stringify(groupLines)}`);
-  for (const row of framedThoughtRows) {
-    assert.ok(row.startsWith("│ ● Thought"), `framed thought must align at Column 2, got: ${JSON.stringify(row)}`);
-  }
-  assert.ok(groupLines.some((l) => l.startsWith("│ Grouped note")), `commentary text aligns at Column 2, got: ${JSON.stringify(groupLines)}`);
+  assert.ok(framedThoughtRows[0].startsWith("│ ● Thought"), `thought-only row must align at Column 2, got: ${JSON.stringify(framedThoughtRows[0])}`);
+  assert.ok(framedThoughtRows[1].startsWith("│   ● Thought"), `commentary thought must indent 2 spaces under Commentary, got: ${JSON.stringify(framedThoughtRows[1])}`);
+  assert.ok(groupLines.some((l) => l.startsWith("│   Grouped note")), `commentary text indents 2 spaces under Commentary, got: ${JSON.stringify(groupLines)}`);
 
   const final = new Pi.AssistantMessageComponent({
     ...(msg("Final reply") as any),

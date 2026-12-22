@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Spacer, type TuiMouseEvent } from "@earendil-works/pi-tui";
-import { formatDurShort, formatTokensShort, themeFg, wrapPlain } from "./format.js";
+import { formatDurShort, formatTokensShort, renderSimpleMarkdown, themeFg, wrapPlain } from "./format.js";
 import { loadAssistantMessageModule } from "./pi-modules.js";
 
 /** Add the thought-expansion accessors to a prototype and return the function that removes them again. */
@@ -359,8 +359,9 @@ export class ThinkingManager {
       const expanded = !!owner.__visorThinkExpanded;
       const head = pad + self.buildLine(snap, owner, stream);
       if (!expanded || !text.trim()) return [head];
-      const body = wrapPlain(text.trim(), Math.max(20, width - safePad - 2));
-      return [head, ...body.map((l) => pad + "  " + themeFg(self.ctx, "dim", l))];
+      const styled = renderSimpleMarkdown(text.trim(), (color, s) => themeFg(self.ctx, color, s));
+      const body = wrapPlain(styled, Math.max(1, width - safePad - 2));
+      return [head, ...body.map((l) => (l ? pad + "  " + l : ""))];
     };
     return {
       __visorThoughtLine: true,

@@ -28,8 +28,8 @@
 │ 1m 12s · 1 tool · 1 error
 │ ● Bash(npm test)
 │   ✗ exit 1 · 8s
-│ Assertion failed: expected 2, received 1
-│ Exit code: 1
+│   Assertion failed: expected 2, received 1
+│   Exit code: 1
 ▴ Collapse · Run 1
 
 ## Cancelled
@@ -44,9 +44,9 @@
 │ 1m 12s · 1 tool
 │ ● Edit(example.ts)
 │   Applied edit · 8s
-│ -1 export const enabled = false;
-│ +1 export const enabled = true;
-│ Successfully replaced 1 block(s) in example.ts.
+│   -1 export const enabled = false;
+│   +1 export const enabled = true;
+│   Successfully replaced 1 block(s) in example.ts.
 ▴ Collapse · Run 1
 
 ## Native image (text-terminal fallback)
@@ -55,7 +55,7 @@
 │ ● Read(pixel.png)
 │   Done
 │
-│ [Image: [image/png] 1x1]
+│   [Image: [image/png] 1x1]
 ▴ Collapse · Run 1
 
 ## Truncated output
@@ -63,9 +63,9 @@
 │ 1m 12s · 1 tool
 │ ● Bash(find src -type f)
 │   3 lines · 8s
-│ src/main.ts
-│ src/model.ts
-│ (output truncated)
+│   src/main.ts
+│   src/model.ts
+│   (output truncated)
 ▴ Collapse · Run 1
 
 ## /visor errors
@@ -73,8 +73,8 @@
 │ 1m 12s · 2 tools · 1 error
 │ ● Bash(exit 2)
 │   ✗ exit 2 · 8s
-│ Permission denied
-│ Exit code: 2
+│   Permission denied
+│   Exit code: 2
 ▴ Collapse · Run 1 (errors only)
 
 ## No-tool lightweight summary
