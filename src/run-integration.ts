@@ -1549,8 +1549,14 @@ export class RunGrouping {
         return typeof value === "number" && Number.isFinite(value) ? value : 2;
       };
       const syncComponentPad = (child: object, target: number) => {
-        if (["AssistantMessageComponent", "CustomMessageComponent", "UserMessageComponent"].includes(name(child))) {
+        const componentName = name(child);
+        if (["AssistantMessageComponent", "CustomMessageComponent", "UserMessageComponent"].includes(componentName)) {
           const current = (child as { outputPad?: unknown }).outputPad;
+          if (current !== target && typeof (child as { setOutputPad?: unknown }).setOutputPad === "function") {
+            (child as { setOutputPad(value: number): void }).setOutputPad(target);
+          }
+        } else if (componentName === "CompactedHistoryNoticeComponent") {
+          const current = (child as { paddingX?: unknown }).paddingX;
           if (current !== target && typeof (child as { setOutputPad?: unknown }).setOutputPad === "function") {
             (child as { setOutputPad(value: number): void }).setOutputPad(target);
           }
