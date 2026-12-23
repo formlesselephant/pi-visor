@@ -1,5 +1,5 @@
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
-import { truncateToWidth, visibleWidth, wrapTextWithAnsi, type Component, type TUI, type TuiMouseEvent } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi, type Component, type TUI, type TuiMouseEvent } from "@earendil-works/pi-tui";
 import type { RunTheme } from "./run-style.js";
 
 export const PLAN_WIDGET_KEY = "pi-visor:plan";
@@ -43,10 +43,10 @@ export type PlanApplyResult =
   | { ok: false; error: string };
 
 const STATUS_SET = new Set<string>(PLAN_STEP_STATUSES);
-const MAX_TITLE_CHARS = 80;
+const MAX_TITLE_CHARS = 160;
 const MAX_STEP_CHARS = 320;
 const MAX_STEPS = 100;
-const INDENT = 2;
+const INDENT = 0;
 const RIGHT_PAD = 2;
 
 const PLAN_TOOL_PARAMETERS = {
@@ -57,12 +57,12 @@ const PLAN_TOOL_PARAMETERS = {
     title: {
       type: "string",
       description:
-        'Optional panel heading. Defaults to "Plan"; whitespace is trimmed and titles longer than 80 characters are truncated.',
+        'Optional short subtitle shown after "Plan · ". Defaults to just "Plan"; leading "Plan" prefixes and separators are stripped automatically and long subtitles truncate dynamically to fit one terminal line.',
     },
     steps: {
       type: "array",
       description:
-        "Complete ordered list of steps replacing the current plan. Pass [] to clear and hide the panel.",
+        "Complete ordered list of steps replacing the current plan. Only pass [] when the user explicitly asks to clear and hide the panel.",
       items: {
         type: "object",
         additionalProperties: false,
@@ -99,6 +99,19 @@ function collapseLine(raw: string, maxChars: number): string {
   return collapsed.slice(0, maxChars).trimEnd();
 }
 
+const LEADING_SEP_RE = /^[\s:：·•・\-–—|｜/／,，、;；]+/;
+const PLAN_PREFIX_RE = /^plan(?:\s*[:：·•・\-–—|｜/／,，、;；]\s*|\s+|(?=[\p{Script=Han}]))/iu;
+
+function normalizePlanTitle(raw: string): string {
+  let s = raw.replace(/\s+/g, " ").trim().replace(LEADING_SEP_RE, "");
+  if (!s || /^plan$/i.test(s)) return "Plan";
+  while (PLAN_PREFIX_RE.test(s)) {
+    s = s.replace(PLAN_PREFIX_RE, "").replace(LEADING_SEP_RE, "").trim();
+  }
+  if (!s || /^plan$/i.test(s)) return "Plan";
+  return s.length <= MAX_TITLE_CHARS ? s : s.slice(0, MAX_TITLE_CHARS).trimEnd();
+}
+
 export function normalizePlanPayload(raw: unknown):
   | { ok: true; value: { title: string; steps: PlanStep[] } | null }
   | { ok: false; error: string } {
@@ -112,8 +125,7 @@ export function normalizePlanPayload(raw: unknown):
     if (typeof raw.title !== "string") {
       return { ok: false, error: "Plan title must be a string." };
     }
-    const cleaned = collapseLine(raw.title, MAX_TITLE_CHARS);
-    if (cleaned) title = cleaned;
+    title = normalizePlanTitle(raw.title);
   }
 
   if (!Array.isArray(raw.steps)) {
@@ -183,7 +195,8 @@ function summarizePlan(title: string, steps: readonly PlanStep[]): string {
   const stats = planStats(steps);
   const parts = [`${stats.completed}/${stats.total} completed`];
   if (stats.failed > 0) parts.push(`${stats.failed} failed`);
-  return `${title} updated: ${parts.join(", ")}`;
+  const heading = title === "Plan" ? "Plan" : `Plan · ${title}`;
+  return `${heading} updated: ${parts.join(", ")}`;
 }
 
 /** Pure state store for the live bottom-pinned plan panel. */
@@ -227,9 +240,9 @@ export class PlanStore {
   }
 
   onUserMessage(): boolean {
-    if (!this.current || this.current.outcome === "active") return false;
-    this.current = null;
-    return true;
+    // Keep settled plans visible (auto-collapsed) across turns; only explicit clear (`[]` / `null`)
+    // or session boundaries remove the panel.
+    return false;
   }
 
   toggle(): boolean {
@@ -274,33 +287,51 @@ function styleStep(t: RunTheme, step: PlanStep): { glyph: string; text: string }
   }
 }
 
-function buildHeaderBody(t: RunTheme, state: PlanState): string {
+function buildHeaderBody(t: RunTheme, state: PlanState, maxWidth: number): string {
   const stats = planStats(state.steps);
   const sep = t.fg("muted", " · ");
-  const parts: string[] = [t.fg("text", t.bold(state.title))];
-  if (state.outcome === "completed" && stats.failed === 0) {
-    parts.push(t.fg("muted", `${stats.completed}/${stats.total} completed`));
+  const sepWidth = 3;
+  const suffixParts: string[] = [];
+  if (state.outcome === "completed" && stats.failed === 0 && stats.completed === stats.total) {
+    suffixParts.push(t.fg("muted", `${stats.completed}/${stats.total} completed`));
   } else {
-    parts.push(t.fg("muted", `${stats.completed}/${stats.total}`));
-    if (stats.failed > 0) parts.push(t.fg("error", `${stats.failed} failed`));
-    if (state.outcome === "cancelled") parts.push(t.fg("warning", "cancelled"));
+    suffixParts.push(t.fg("muted", `${stats.completed}/${stats.total}`));
+    if (stats.failed > 0) suffixParts.push(t.fg("error", `${stats.failed} failed`));
+    if (state.outcome === "cancelled") suffixParts.push(t.fg("warning", "cancelled"));
+    else if (state.outcome === "completed" && stats.failed === 0 && stats.completed < stats.total) {
+      suffixParts.push(t.fg("muted", "paused"));
+    }
   }
+  const suffixPlainWidth = suffixParts.reduce((sum, part, idx) => sum + visibleWidth(stripTerminalSequences(part)) + (idx ? sepWidth : 0), 0);
+
+  const parts: string[] = [t.fg("text", t.bold("Plan"))];
+  if (state.title && state.title !== "Plan") {
+    const planWidth = visibleWidth("Plan");
+    // Reserve space for "Plan", both " · " separators, and the progress/status suffix.
+    const room = maxWidth - planWidth - sepWidth - sepWidth - suffixPlainWidth;
+    if (room >= visibleWidth(state.title)) {
+      parts.push(t.fg("text", state.title));
+    } else if (room >= 2) {
+      const fitted = stripTerminalSequences(truncateToWidth(state.title, room, "…")).trimEnd();
+      if (fitted) parts.push(t.fg("text", fitted));
+    }
+  }
+  parts.push(...suffixParts);
   return parts.join(sep);
 }
 
 /**
- * Borderless left-guide plan widget rendered above the Pi editor.
- * - Left 2-col indent, right 2-col margin, no closed right border or corners.
- * - `▾`, `▸`, `▴`, and `│` stay fixed at column 2; `Plan` and `Collapse` start at column 4.
+ * Borderless left-guide plan widget rendered directly above the Pi editor border.
+ * - Aligns flush with RunGroup: `▾`, `▸`, and `│` at column 0; `Plan` and status glyphs at column 2.
+ * - Keeps a 2-column right margin, with no closed right border, corners, or bottom Collapse row.
  * - Narrow terminals wrap multi-line with `wrapTextWithAnsi` (never truncate).
- * - Leaves one blank line below before the Pi editor border.
+ * - Sits directly on top of the Pi editor's horizontal top border (no trailing blank row).
  */
 export class PlanWidgetComponent implements Component {
   private layoutWidth = 0;
   private hitMinX = 0;
   private hitMaxX = 0;
   private headerRows = new Set<number>();
-  private footerRows = new Set<number>();
 
   constructor(
     private readonly store: PlanStore,
@@ -320,13 +351,8 @@ export class PlanWidgetComponent implements Component {
     if (this.layoutWidth !== event.width) this.render(event.width);
     if (event.x < this.hitMinX || event.x >= this.hitMaxX) return undefined;
 
-    let changed = false;
-    if (this.headerRows.has(event.y)) {
-      changed = this.store.toggle();
-    } else if (state.expanded && this.footerRows.has(event.y)) {
-      changed = this.store.collapse();
-    }
-    if (!changed) return undefined;
+    if (!this.headerRows.has(event.y)) return undefined;
+    if (!this.store.toggle()) return undefined;
     this.onChanged();
     return {
       handled: true as const,
@@ -343,7 +369,6 @@ export class PlanWidgetComponent implements Component {
 
   render(width: number): string[] {
     this.headerRows.clear();
-    this.footerRows.clear();
     const state = this.store.state;
     if (!state) {
       this.layoutWidth = Math.max(0, Math.floor(width));
@@ -352,7 +377,7 @@ export class PlanWidgetComponent implements Component {
 
     const w = Math.max(1, Math.floor(width));
     this.layoutWidth = w;
-    const leftIndent = w > INDENT + 2 ? INDENT : 0;
+    const leftIndent = INDENT;
     const rightPad = w > leftIndent + RIGHT_PAD + 1 ? RIGHT_PAD : 0;
     const innerWidth = Math.max(1, w - leftIndent - rightPad);
     this.hitMinX = leftIndent;
@@ -363,19 +388,19 @@ export class PlanWidgetComponent implements Component {
     const guide = t.fg("borderMuted", "│");
     const lines: string[] = [];
 
-    // Header (arrow at col 2, title text at col 4; wrapped continuations align at col 4)
+    // Header (arrow at col 0, title text at col 2; wrapped continuations align at col 2)
     const arrow = state.expanded ? "▾" : "▸";
     const headerFirstPrefix = `${indent}${t.fg("accent", arrow)} `;
     const headerContPrefix = state.expanded ? `${indent}${guide} ` : `${indent}  `;
     const headerWrapWidth = Math.max(1, innerWidth - 2);
-    const headerLines = wrapTextWithAnsi(buildHeaderBody(t, state), headerWrapWidth);
+    const headerLines = wrapTextWithAnsi(buildHeaderBody(t, state, headerWrapWidth), headerWrapWidth);
     headerLines.forEach((seg, idx) => {
       this.headerRows.add(lines.length);
       lines.push(padRightNoTruncate((idx === 0 ? headerFirstPrefix : headerContPrefix) + seg, w));
     });
 
     if (state.expanded) {
-      // Step rows (`  │ <glyph> <title>`, continuations `  │   <text>`)
+      // Step rows (`│ <glyph> <title>`, continuations `│   <text>`)
       const stepContPrefix = `${indent}${guide}   `;
       const stepWrapWidth = Math.max(1, innerWidth - 4);
       for (const step of state.steps) {
@@ -386,19 +411,8 @@ export class PlanWidgetComponent implements Component {
           lines.push(padRightNoTruncate((idx === 0 ? stepFirstPrefix : stepContPrefix) + seg, w));
         });
       }
-
-      // Footer (`  ▴ Collapse`, aligned with `▾` and `Plan`)
-      const footerFirstPrefix = `${indent}${t.fg("accent", "▴")} `;
-      const footerContPrefix = `${indent}  `;
-      const footerLines = wrapTextWithAnsi(t.fg("muted", "Collapse"), Math.max(1, innerWidth - 2));
-      footerLines.forEach((seg, idx) => {
-        this.footerRows.add(lines.length);
-        lines.push(padRightNoTruncate((idx === 0 ? footerFirstPrefix : footerContPrefix) + seg, w));
-      });
     }
 
-    // One trailing blank row above Pi's editor top border.
-    lines.push("");
     return lines;
   }
 }
@@ -461,11 +475,11 @@ export class PlanWidget {
         name: PLAN_TOOL_NAME,
         label: "Visor Plan",
         description:
-          "Replace the entire task progress plan displayed above the editor. Each call overwrites the previous plan; pass an empty steps array to clear and hide the panel.",
+          "Replace the entire task progress plan displayed above the editor. Finished plans stay visible and auto-collapse; do not clear them unless the user explicitly asks.",
         promptSnippet: "Show and update a live step-by-step progress plan above the editor.",
         promptGuidelines: [
           "Use visor_plan for multi-step tasks (including straightforward 2+ step work, skipping single-step or quick Q&A tasks); keep steps concise and high-level rather than granular sub-steps",
-          "Always send the full step list on each visor_plan update, batching transitions in one call (e.g., mark the finished step completed and the next in_progress together) and finalizing all statuses (completed, failed, or skipped) before finishing",
+          "Always send the full step list on each visor_plan update, batching transitions in one call (e.g., mark the finished step completed and the next in_progress together) and finalizing all statuses (completed, failed, or skipped) before finishing; do not clear finished plans unless the user explicitly asks",
         ],
         parameters: PLAN_TOOL_PARAMETERS as never,
         execute: async (_toolCallId, params, _signal, _onUpdate, ctx) => {
