@@ -325,8 +325,11 @@ export class TranscriptGrouping {
         if (tool) {
           if (this.rebuilding && time?.resultSeen) this.observeTime(tool.frame, time.result);
           if (this.live && !this.rebuilding) {
-            this.freezeGroupIfIdle(tool.frame);
             if (this.pendingCollapseFrames.has(tool.frame) && this.tryAutoCollapse(tool.frame)) {
+              this.freezeGroupIfIdle(tool.frame);
+              tool.frame.live = false;
+              tool.frame.group.setMetadata({ live: false });
+              this.cycleFrames.delete(tool.frame);
               this.pendingCollapseFrames.delete(tool.frame);
             }
           }
@@ -906,11 +909,12 @@ export class TranscriptGrouping {
         const phase = request.phase === "waiting_permission" ? "waiting_permission"
           : request.phase === "waiting_answer" ? "waiting_answer" : "working";
         const allSettled = segFrame.group.counts.tools > 0 && !segFrame.group.hasRunningTools;
+        const isActiveLatest = request.outcome === "running" && isLatestLiveSegment && segFrame.acceptsRows && !this.pendingCollapseFrames.has(segFrame);
         segFrame.group.setMetadata({
           ...(request.startedAt !== undefined ? { displayTime: request.startedAt } : {}),
-          ...(request.outcome === "running" && !allSettled ? { live: true, phase } : { live: false, outcome: request.outcome === "running" ? "completed" : request.outcome }),
+          ...(request.outcome === "running" && (!allSettled || isActiveLatest) ? { live: true, phase } : { live: false, outcome: request.outcome === "running" ? "completed" : request.outcome }),
         });
-        if (!this.rebuilding && allSettled && segFrame.live) {
+        if (!this.rebuilding && allSettled && segFrame.live && !isActiveLatest) {
           this.freezeGroupIfIdle(segFrame);
           segFrame.live = false;
           this.cycleFrames.delete(segFrame);

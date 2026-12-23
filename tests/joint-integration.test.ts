@@ -1807,6 +1807,74 @@ test("Run clock: AGY keeps its later tool start after thinking and isolates segm
   } finally { await h.cleanup(); }
 });
 
+for (const agy of [false, true]) test(`Run clock keeps ticking smoothly between fast tools (${agy ? "AGY" : "Pi"})`, async (t) => {
+  const at = 1_700_000_200_000;
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: at });
+  const h = await harness();
+  try {
+    if (agy) await h.loadNative();
+    await h.loadVisor(); h.user(); await h.dispatch("agent_start");
+    const runDuration = () => { h.text(); return h.controller.frames[0].group.model.durationMs; };
+    if (agy) {
+      await h.run(async (listener) => {
+        turn(listener, "smooth-agy-1"); await flushHost();
+        t.mock.timers.tick(1_000);
+        finishTool(listener, "smooth-agy-1"); await flushHost();
+        const frame = h.controller.frames[0];
+        assert.equal(frame.live, true);
+        assert.equal(frame.paused, false);
+        assert.equal(runDuration(), 1_000);
+        // Idle thinking gap between tools: timer keeps ticking instead of freezing.
+        t.mock.timers.tick(10_000);
+        assert.equal(runDuration(), 11_000);
+        assert.equal(frame.paused, false);
+        turn(listener, "smooth-agy-2"); await flushHost();
+        t.mock.timers.tick(2_000);
+        finishTool(listener, "smooth-agy-2"); await flushHost();
+        assert.equal(runDuration(), 13_000);
+        agyText(listener, "synthetic final prose"); await flushHost();
+        assert.equal(frame.paused, true);
+        assert.equal(frame.live, false);
+        t.mock.timers.tick(9_000);
+        assert.equal(runDuration(), 13_000);
+        return completion;
+      }, { forward: true });
+    } else {
+      const m1 = p0Message([{ type: "toolCall", id: "smooth-pi-1", name: "fixture_hold", arguments: {} }], "toolUse");
+      await h.dispatch("message_start", { message: m1 });
+      await h.dispatch("message_end", { message: m1 });
+      await h.dispatch("tool_execution_start", { toolCallId: "smooth-pi-1", toolName: "fixture_hold" });
+      t.mock.timers.tick(1_000);
+      await h.dispatch("tool_execution_end", { toolCallId: "smooth-pi-1", result: { content: [{ type: "text", text: "ok" }] } });
+      const frame = h.controller.frames[0];
+      assert.equal(frame.live, true);
+      assert.equal(frame.paused, false);
+      assert.equal(runDuration(), 1_000);
+      // Idle thinking gap between tools: timer keeps ticking instead of freezing.
+      t.mock.timers.tick(10_000);
+      assert.equal(runDuration(), 11_000);
+      assert.equal(frame.paused, false);
+      const m2 = p0Message([{ type: "toolCall", id: "smooth-pi-2", name: "fixture_hold", arguments: {} }], "toolUse");
+      await h.dispatch("message_start", { message: m2 });
+      await h.dispatch("message_end", { message: m2 });
+      await h.dispatch("tool_execution_start", { toolCallId: "smooth-pi-2", toolName: "fixture_hold" });
+      t.mock.timers.tick(2_000);
+      await h.dispatch("tool_execution_end", { toolCallId: "smooth-pi-2", result: { content: [{ type: "text", text: "ok" }] } });
+      assert.equal(runDuration(), 13_000);
+      const answer = p0Message([{ type: "text", text: "synthetic final prose" }], "stop");
+      await h.dispatch("message_start", { message: answer });
+      await h.dispatch("message_update", { message: answer, assistantMessageEvent: { type: "text_delta", delta: "synthetic final prose" } });
+      await h.dispatch("message_end", { message: answer });
+      assert.equal(frame.paused, true);
+      assert.equal(frame.live, false);
+      t.mock.timers.tick(9_000);
+      assert.equal(runDuration(), 13_000);
+    }
+    await h.dispatch("agent_settled");
+    assert.equal(runDuration(), 13_000);
+  } finally { await h.cleanup(); }
+});
+
 for (const variant of ["thinking on placeholder", "later Pi mount", "no lifecycle response"] as const) {
   test(`Run clock retains the reliable start: ${variant}`, async (t) => {
     const start = 1_700_000_200_000;
