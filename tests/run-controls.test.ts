@@ -79,12 +79,12 @@ test("native chrome/child/thought routing toggles once", () => {
   group.applyAutoLayer(false); group.applyAutoLayer(true);
   assert.equal(group.expanded, true, "tool and Thought clicks do not lock a body-auto-collapsed parent");
   // Header closure/reopen keeps the child layers untouched.
-  click(1); assert.equal(group.expanded, false); assert.equal(note.expanded, true);
-  click(1); assert.equal(group.expanded, true); assert.equal(note.expanded, true);
+  click(0); assert.equal(group.expanded, false); assert.equal(note.expanded, true);
+  click(0); assert.equal(group.expanded, true); assert.equal(note.expanded, true);
   group.render(80);
   const painted = group.render(80);
   const chrome = painted.map((line, y) => ({ line, y })).filter(({ line, y }) =>
-    y < 2 || line.includes("Collapse · Run")).map(({ y }) => y);
+    y === 0 || line.includes("Collapse")).map(({ y }) => y);
   for (const y of chrome) {
     group.setLayerExpanded(true); group.render(80); click(y);
     assert.equal(group.expanded, false, `chrome row ${y} toggles only layer 1`);
@@ -108,7 +108,7 @@ test("gap rows and left bar columns ignore clicks without changing touched or ex
     assert.equal(group.expanded, true); assert.equal(group.touched, false);
     assert.equal(note.expanded, false); assert.equal((view.component as any).expanded, false);
   }
-  group.handleMouse(event(group, 1));
+  group.handleMouse(event(group, 0));
   assert.equal(group.expanded, false); assert.equal(group.touched, true);
 });
 
@@ -185,8 +185,8 @@ test("D12 later abort never relabels earlier closed success/touched/error frames
   frames[3].setLayerExpanded(false);
   controller.stopPending(frames[3].children);
   controller.finish();
-  // Finishing does not change the earlier success layer.
-  assert.equal(frames[0].expanded, true); assert.equal(frames[1].expanded, false);
+  // User boundary auto-collapses the earlier clean success group; touched/failed stay untouched.
+  assert.equal(frames[0].expanded, false); assert.equal(frames[1].expanded, false);
   assert.equal(frames[2].expanded, true, "failed frame keeps its layer open");
   assert.equal(frames[3].expanded, false);
   // OLD wording "Stopped". NEW (architecture v3 §2): a user stop (stopPending) is "Cancelled"; "Interrupted" is reserved
@@ -212,17 +212,18 @@ test("native thinking/output-padding scans, Ctrl+O and abort API reach nested me
   const c = tool(); chat.addChild(c); mode.pendingTools.set("t", c);
   const final = new Pi.AssistantMessageComponent({ ...(msg("Final") as any), content: [{ type: "text", text: "Final native" }], stopReason: "stop" });
   controller.endAssistant(note, { role: "assistant", stopReason: "toolUse", timestamp: 1000 });
-  chat.addChild(final);
   mode.setToolsExpanded(true);
   assert.equal(controller.frames[0].group.expanded, true);
-  assert.equal((controller.frames[0].group.entries[0] as CommentaryRunChild).expanded, true);
+  assert.equal((c as any).expanded, true);
+  assert.ok(chat.children.includes(note), "Commentary note stays outside in chatContainer");
   mode.hideThinkingBlock = false; mode.updateThinkingBlockVisibility();
   assert.equal((note as any).hideThinkingBlock, true, "managed visor placeholder path remains authoritative");
-  mode.outputPad = 2;
+  note.setOutputPad(mode.outputPad);
   assert.equal((note as any).outputPad, 2);
   final.setOutputPad(2); // the original direct-child callback still owns native final siblings
   assert.equal((final as any).outputPad, 2);
   await mode.session.abort(); assert.equal(aborted, 1);
+  chat.addChild(final);
   controller.finish(); assert.equal(controller.frames[0].group.counts.errors, 0);
   assert.ok(controller.frames[0].group.render(120).join("").includes("Cancelled"));
   service.dispose(); assert.equal(mode.outputPad, 2);
@@ -243,18 +244,18 @@ test("errors settle collapsed; clicking red error badge opens error-only view wh
   assert.equal((err as any).expanded, false);
 
   const collapsed = group.render(100);
-  const row2Plain = strip(collapsed[1]);
-  const errX = row2Plain.indexOf("1 error") + 1;
+  const row0Plain = strip(collapsed[0]);
+  const errX = row0Plain.indexOf("1 error") + 1;
   assert.ok(errX > 4);
 
   // Clicking the red `1 error` hotspot opens errors-only view and focuses the failed tool.
-  group.handleMouse(event(group, 1, errX, 100));
+  group.handleMouse(event(group, 0, errX, 100));
   assert.equal(group.expanded, true);
   assert.equal(group.errorFilter, true);
   assert.equal((err as any).expanded, true, "failed tool is focused in errors-only mode");
   const filteredLines = group.render(100);
   const filteredText = filteredLines.map(strip).join("\n");
-  assert.ok(filteredText.includes("Collapse · Run 1 (errors only)"));
+  assert.ok(filteredText.includes("Collapse (errors only)"));
   assert.ok(filteredText.includes("last 10/20 lines (click for all)"));
   assert.ok(!filteredText.includes("err line 1\n"));
   assert.ok(filteredText.includes("err line 20"));
@@ -274,7 +275,7 @@ test("errors settle collapsed; clicking red error badge opens error-only view wh
 
   // Clicking `1 error` while already in error-only mode collapses back.
   group.render(100);
-  group.handleMouse(event(group, 1, errX, 100));
+  group.handleMouse(event(group, 0, errX, 100));
   assert.equal(group.expanded, false);
   assert.equal(group.errorFilter, false);
 
@@ -322,7 +323,7 @@ test("/visor controlGroups supports toggle, open, close, and errors", () => {
   const err = tool("boom\nExit code: 1", true, "second-tool");
   chat.addChild(err);
   controller.finish();
-  assert.equal(controller.frames[0].group.expanded, true);
+  assert.equal(controller.frames[0].group.expanded, false, "clean prior group auto-collapses on user boundary");
   assert.equal(controller.frames[1].group.expanded, true, "failed frame keeps its layer open");
   assert.equal(controller.controlGroups("open"), 2);
   assert.equal(controller.frames[0].group.expanded, true);
@@ -357,12 +358,12 @@ test("Column-2 alignment: outputPad promotes 1->2, frame thought rows stay at Co
 
   const controller = groupingForMode(mode)!;
   controller.begin();
-  const thoughtOnly = new Pi.AssistantMessageComponent(msg("", true));
-  thoughtOnly.setOutputPad(mode.outputPad);
-  chat.addChild(thoughtOnly);
   const c1 = tool("first", false);
   chat.addChild(c1);
   mode.pendingTools.set("t1", c1);
+  const thoughtOnly = new Pi.AssistantMessageComponent(msg("", true));
+  thoughtOnly.setOutputPad(mode.outputPad);
+  chat.addChild(thoughtOnly);
   controller.endAssistant(thoughtOnly, { role: "assistant", stopReason: "toolUse", timestamp: 900 });
 
   const note = new Pi.AssistantMessageComponent(msg("Grouped note", true));
@@ -376,18 +377,16 @@ test("Column-2 alignment: outputPad promotes 1->2, frame thought rows stay at Co
   controller.controlGroups("open");
 
   const collapsedNoteLines = controller.frames[0].group.render(80).map(stripTerminal).map((l) => l.trimEnd());
-  assert.ok(collapsedNoteLines.some((l) => l.startsWith("▾ ● Run 1")), "Run header dot aligns at Column 2");
+  assert.ok(collapsedNoteLines.some((l) => l.startsWith("▾ ● 1 tool")), `compact group header dot aligns at Column 2, got: ${JSON.stringify(collapsedNoteLines)}`);
   // Gate 2 revision: the guide replaces only column zero, preserving content at Column 2.
   assert.ok(collapsedNoteLines.some((l) => l.startsWith("│ ● ")), "Tool dot aligns at Column 2");
-  assert.ok(collapsedNoteLines.some((l) => l.startsWith("│ ● Commentary")), `collapsed commentary aligns at Column 2, got: ${JSON.stringify(collapsedNoteLines)}`);
 
-  controller.frames[0].group.setExpanded(true);
   const groupLines = controller.frames[0].group.render(80).map(stripTerminal).map((l) => l.trimEnd());
-  const framedThoughtRows = groupLines.filter((l) => l.includes("● Thought"));
-  assert.equal(framedThoughtRows.length, 2, `renders both thought-only row and note thought line, got: ${JSON.stringify(groupLines)}`);
-  assert.ok(framedThoughtRows[0].startsWith("│ ● Thought"), `thought-only row must align at Column 2, got: ${JSON.stringify(framedThoughtRows[0])}`);
-  assert.ok(framedThoughtRows[1].startsWith("│   ● Thought"), `commentary thought must indent 2 spaces under Commentary, got: ${JSON.stringify(framedThoughtRows[1])}`);
-  assert.ok(groupLines.some((l) => l.startsWith("│   Grouped note")), `commentary text indents 2 spaces under Commentary, got: ${JSON.stringify(groupLines)}`);
+  assert.ok(groupLines.some((l) => l.startsWith("│ ● Thought")), `thought-only row must align at Column 2, got: ${JSON.stringify(groupLines)}`);
+  // Commentary with visible text now stays outside the tool group in native Markdown.
+  const outsideLines = chat.children.filter((child) => child instanceof Pi.AssistantMessageComponent)
+    .flatMap((child) => child.render(80).map(stripTerminal));
+  assert.ok(outsideLines.some((l) => l.includes("Grouped note")), "commentary stays readable outside the tool group");
 
   const final = new Pi.AssistantMessageComponent({
     ...(msg("Final reply") as any),

@@ -8,9 +8,9 @@ export interface StatusSink { write(text: string): void; clear(): void }
 
 /** Maps protocol facts to the one permitted Working line; phaseDetail is intentionally never parsed. */
 export function statusText(state: StatusState): string | undefined {
-  if (state.waiting && state.phase !== "waiting_permission" && state.phase !== "waiting_answer") return "Waiting";
   let label: string;
-  if (state.outcome === "completed") label = "Completed";
+  if (state.waiting && state.phase !== "waiting_permission" && state.phase !== "waiting_answer") label = "Waiting";
+  else if (state.outcome === "completed") label = "Completed";
   else if (state.outcome === "failed") label = "Failed";
   else if (state.outcome === "cancelled") label = "Cancelled";
   else if (state.outcome === "interrupted") label = "Interrupted";

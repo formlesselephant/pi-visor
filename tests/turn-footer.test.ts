@@ -15,7 +15,7 @@ const user = (text = "synthetic user") => ({ role: "user", content: text, timest
 const answer = (text = "synthetic final", stopReason = "stop") => ({ role: "assistant", content: [{ type: "text", text }], stopReason, timestamp: 2000,
   api: "synthetic", provider: "synthetic", model: "synthetic", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } });
 const terminal = (id: number, outcome: ActivitySnapshot["outcome"] = "completed", durationMs: number | null = 12000): ActivitySnapshot => ({
-  id, source: "pi", phase: "idle", submittedAt: 500, ...(durationMs === null ? {} : { respondedAt: 1000 }), endedAt: 1000 + (durationMs ?? 0), outcome,
+  id, source: "pi", phase: "idle", submittedAt: 1000, ...(durationMs === null ? {} : { respondedAt: 1000 }), endedAt: 1000 + (durationMs ?? 0), outcome,
 });
 
 /** Real SessionManager, native body components and production footer store/grouping. No provider or real sessions. */
@@ -102,9 +102,9 @@ test("A: Commentary → tool → Commentary → tool → final → settled has o
     lifecycle.settle(false); v.settle(lifecycle.snapshot!);
     assert.equal(v.store.records().length, 1); const record = v.store.records()[0];
     assert.equal(record.data.target.kind, "answer"); assert.equal(record.data.target.entryId, final.id);
-    assert.equal(record.data.durationMs, 27000);
-    assert.equal((v.text().match(/Completed · 27s/g) ?? []).length, 1);
-    assert.doesNotMatch(v.grouping.frames[0].group.render(80).map(stripTerminalSequences).join("\n"), /Completed · 27s/);
+    assert.equal(record.data.durationMs, 28000);
+    assert.equal((v.text().match(/Completed · 28s/g) ?? []).length, 1);
+    assert.doesNotMatch(v.grouping.frames[0].group.render(80).map(stripTerminalSequences).join("\n"), /Completed · 28s/);
   } finally { v.dispose(); }
 });
 
@@ -116,10 +116,10 @@ for (const outcome of ["failed", "cancelled", "interrupted", "unknown"] as const
       v.settle(terminal(1, outcome, null)); v.settle(terminal(1, outcome, null));
       const records = v.store.records(); assert.equal(records.length, 1);
       assert.deepEqual(records[0].data.target, { kind: "terminal", entryId: boundary.id });
-      assert.equal(records[0].data.durationMs, undefined); assert.equal(v.grouping.frames.length, 0);
+      assert.equal(records[0].data.durationMs, 0); assert.equal(v.grouping.frames.length, 0);
       assert.equal(v.chat.children.filter((c) => c instanceof Pi.AssistantMessageComponent).length, 0);
       const before = v.text(); v.replay(); assert.equal(v.text(), before);
-      assert.doesNotMatch(before, / · 0s/); assert.equal(v.chat.children.length, 2, "only user and a plain footer, no extra card/Run");
+      assert.match(before, / · 0ms/); assert.equal(v.chat.children.length, 2, "only user and a plain footer, no extra card/Run");
     } finally { v.dispose(); }
   });
 }
@@ -267,8 +267,7 @@ test("A: real synthetic JSONL → dispose all view/store instances → open from
     assert.ok(recoveredAnswer?.type === "message"); assert.notEqual(recoveredAnswer.message, oldMessage);
     current = view(reopened, 4); current.replay();
     assert.deepEqual(current.store.records().map((r) => r.data), records); assert.equal(current.text(), before);
-    assert.match(current.text(), /Completed · 1m 12s/); assert.match(current.text(), /Cancelled/); assert.match(current.text(), /Failed/);
-    assert.doesNotMatch(current.text(), /Cancelled ·|Failed ·/);
+    assert.match(current.text(), /Completed · 1m 12s/); assert.match(current.text(), /Cancelled · 0ms/); assert.match(current.text(), /Failed · 0ms/);
     current.begin(4); current.user(user("active after reopen")); assert.match(current.text(), /Completed · 1m 12s/);
     assert.equal(await readFile(file, "utf8").then((s) => s.split("\n").filter((line) => line.includes(FOOTER_TYPE)).length), 3);
   } finally { current?.dispose(); await rm(root, { recursive: true, force: true }); }

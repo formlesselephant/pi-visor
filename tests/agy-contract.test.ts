@@ -7,7 +7,7 @@ import test from "node:test";
 import { AgyAdapter, decodeHistory, mergeRequests, validRequest } from "../src/agy-adapter.js";
 import type { AgyHost, HistoryEnvelope, HistoryResult, LiveSnapshot, NativeUiApi, RequestEvent, RequestSnapshot } from "../src/agy-adapter.js";
 
-const directory = new URL("../../pi-agy-native/tests/fixtures/ui-api-v1/", import.meta.url);
+const directory = new URL("../../pi-agy-native/tests/fixtures/ui-api-v2/", import.meta.url);
 const names = ["late-update", "legacy-history", "parallel-error", "success", "truncated-output", "waiting-cancel"];
 assert.deepEqual((await readdir(directory)).filter((f) => f.endsWith(".json")).sort(), names.map((n) => `${n}.json`));
 interface Fixture {
@@ -16,9 +16,9 @@ interface Fixture {
 }
 
 for (const name of names) {
-  test(`shared AGY fixture ${name}: initial → events → history matches the complete contract`, async () => {
+  test(`shared AGY fixture ${name}: initial → events → history matches the complete v2 contract`, async () => {
     const fixture: Fixture = JSON.parse(await readFile(new URL(`${name}.json`, directory), "utf8"));
-    assert.equal(fixture.fixtureVersion, 1);
+    assert.equal(fixture.fixtureVersion, 2);
     const original = JSON.stringify(fixture);
     let listener!: (event: RequestEvent) => void;
     let history: HistoryEnvelope[] = [];
@@ -27,7 +27,7 @@ for (const name of names) {
     const applied = new Map<string, RequestSnapshot>();
     const observed: RequestSnapshot[] = [];
     const api: NativeUiApi = {
-      apiVersion: 1, generation: fixture.initial.generation,
+      apiVersion: 2, generation: fixture.initial.generation,
       connect(options) {
         assert.equal(options.sessionKey, fixture.initial.sessionKey);
         listener = options.onRequest;
@@ -44,7 +44,7 @@ for (const name of names) {
       sessionKey: () => fixture.initial.sessionKey, history: () => history,
       prepare: () => true, commit: () => true, rollback: () => { applied.clear(); },
       update(request) { applied.set(request.requestId, request); observed.push(request); },
-      onLegacy(enabled) { assert.equal(enabled, false, "v1 discovery must not enable legacy events"); },
+      onLegacy(enabled) { assert.equal(enabled, false, "v2 discovery must not enable legacy events"); },
       warn(message) { assert.fail(message); },
     };
     const adapter = new AgyAdapter({ on: () => () => {}, emit: (_channel, payload) => (payload as { accept(api: NativeUiApi): void }).accept(api) }, host);

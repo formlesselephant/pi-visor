@@ -4,6 +4,7 @@ import { ToolDisplay, unpatchToolExecutionComponent } from "./tool-display.js";
 import { RunGrouping } from "./run-integration.js";
 import { TurnBar } from "./turn-bar.js";
 import { StatusController } from "./status.js";
+import { PlanWidget } from "./plan-widget.js";
 
 /**
  * The only private-host seam. One instance per Visor extension load; every patch it installs is
@@ -21,6 +22,7 @@ export class PiHost {
   readonly thinking = new ThinkingManager();
   readonly status = new StatusController();
   readonly grouping = new RunGrouping(this.status);
+  readonly plan = new PlanWidget();
   /** Thinking patch is retried on session_start when the Pi module was not yet loadable. */
   private thinkingPatched = false;
 
@@ -35,6 +37,7 @@ export class PiHost {
       { name: "turn-bar", install: () => turnBar.install(pi), dispose: () => turnBar.dispose() },
       { name: "tool-display", install: () => toolDisplay.install(pi), dispose: () => unpatchToolExecutionComponent() },
       { name: "run-grouping", install: () => this.grouping.install(pi, turnBar), dispose: () => this.grouping.dispose() },
+      { name: "plan-widget", install: () => this.plan.install(pi), dispose: () => this.plan.dispose() },
       ...extra,
     ];
     const done: HostStep[] = [];

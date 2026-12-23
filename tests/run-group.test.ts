@@ -55,14 +55,13 @@ for (const width of [80, 120]) {
       const rendered = group.render(width);
       const rows = plain(rendered);
       for (const line of rendered) assert.equal(visibleWidth(line), width);
-      assert.match(rows[0], new RegExp(`^${state === "A" ? "▸" : "▾"} ● Run 1 · `));
-      assert.match(rows[1], state === "A" ? /^ {2}\S/ : /^│ \S/, "metadata gutter follows expansion state");
+      assert.match(rows[0], new RegExp(`^${state === "A" ? "▸" : "▾"} [●✗] \\d+ tools?`));
       assert.ok(!rows.some((line) => /[└┌┐├┤]/.test(line)), "no corners or branching rules");
       if (state !== "A") assert.ok(rows.slice(1, -1).every((line) => line.startsWith("│")), "guide is continuous, including blank rows");
       if (state === "A") {
-        assert.equal(rows.length, 2);
+        assert.equal(rows.length, 1);
       } else {
-        assert.ok(rows.at(-1)!.startsWith("▴ Collapse · Run 1"));
+        assert.ok(rows.at(-1)!.startsWith("▴ Collapse"));
         assert.ok(rows.some((line) => line.startsWith("│ ● Bash(printf hello)")));
       }
     });
@@ -81,8 +80,7 @@ test("frame uses the exact current Pi semantic colors", () => {
     assert.ok(calls.some(([color, text]) => color === dot && text === glyph));
   }
   assert.ok(calls.some(([color, text]) => color === "accent" && /▸|▾/.test(text)));
-  assert.ok(calls.some(([color, text]) => color === "text" && text.includes("Run 2")));
-  assert.ok(calls.some(([color, text]) => color === "muted" && text === "1 tool"));
+  assert.ok(calls.some(([color, text]) => color === "text" && text === "1 tool"));
   // Gate 2 revision: expanded guide follows the theme's subdued border colour.
   assert.ok(calls.some(([color, text]) => color === "borderMuted" && text === "│"));
   assert.equal(themeModule.getResolvedThemeColors("dark").borderMuted, "#768186");
@@ -144,7 +142,7 @@ test("ordinary Pi edit footer and dot follow execution, not argument streaming",
   edit.updateResult({ content: [{ type: "text", text: "synthetic edit progress" }], isError: false }, true);
   check("text", "running · 1s");
   edit.updateResult({ content: [{ type: "text", text: "synthetic edit done" }], isError: false });
-  check("dim", "Applied edit · 1.25s");
+  check("dim", "Applied edit · 1s");
 });
 
 test("missing or invalid timing has no invented separators; stopped tools are not errors", () => {
@@ -154,7 +152,7 @@ test("missing or invalid timing has no invented separators; stopped tools are no
   const lines = plain(group.render(120));
   // OLD: "0/1 tool · 1 note" and "↳ Stopped". NEW (Gate 1): row 2 shows "N tools" only; the run reads Interrupted.
   assert.ok(lines.some((line) => line.includes("1 tool")));
-  assert.ok(lines.some((line) => line.startsWith("▾ ● Run 7 · Interrupted") || line.startsWith("▸ ● Run 7 · Interrupted")));
+  assert.ok(lines.some((line) => line.startsWith("▾ ● 1 tool · Interrupted") || line.startsWith("▸ ● 1 tool · Interrupted")));
   assert.ok(!lines.some((line) => /Error ·|0ms|\(ctrl\+o\)/.test(line)));
 });
 
@@ -220,12 +218,11 @@ test("every parent count is singular at one and plural otherwise, hiding zero no
     }
     const text = plain(group.render(120)).join("\n");
     const tools = count + 1;
-    // OLD: "N/M tools" plus "N notes". NEW (Gate 1): row 2 is "N tools"; errors appear only when non-zero.
     const expected = [
       `${tools} ${tools === 1 ? "tool" : "tools"}`,
       ...(count ? [`${count} ${count === 1 ? "error" : "errors"}`] : []),
     ];
-    assert.ok(text.includes(expected.join(" · ")), expected.join(" · "));
+    for (const part of expected) assert.ok(text.includes(part), part);
   }
 });
 
@@ -293,10 +290,10 @@ test("standalone Spacer(1) and CustomMessageComponent leading spacer do not doub
   const tailIdx = tailLines.findIndex((line) => line.includes("[smart-compact-context]"));
   assert.equal(tailLines[tailIdx - 2].trim(), "│");
   assert.equal(tailLines[tailIdx + 2].trim(), "│");
-  assert.ok(tailLines[tailIdx + 3].startsWith("▴ Collapse · Run 4"));
+  assert.ok(tailLines[tailIdx + 3].startsWith("▴ Collapse"));
   assert.ok(trailingBgClean(tailRaw[tailIdx]));
 
-  // Leading box right after metadata row keeps symmetric top/bottom blank rows.
+  // Leading box right after compact header row keeps symmetric top/bottom blank rows.
   const leading = new RunGroup({ index: 2 }, currentTheme, true);
   const headBox = new Box(2, 1, bg);
   headBox.addChild(new Text("[branch]", 0, 0));
@@ -617,22 +614,15 @@ for (const width of [110, 80]) {
   test(`header, collapse footer and collapsed view render consistent metadata at ${width} columns`, () => {
     const group = statusFixture({ errors: 1, tokens: { input: 1234, cache: 56000, output: 789 } });
     const lines = group.render(width);
-    const header = lines.slice(0, 2);
+    const header = lines[0];
     const footer = lines.at(-1)!;
-    // OLD: "Worked · recovered" with a right-aligned wall clock; "│   " bar rows; "1 note"; "└ ▴ Collapse".
-    // A failed tool does not fail the request; the wall clock belongs to the user component, not the title.
-    // no note count; Gate 2 revision aligns the unindented "▴ Collapse" with the header arrow.
-    // OLD: the title carried no clock. NEW (decision A): the clock is right-aligned, dim, on row 1 only.
-    assert.match(stripTerminalSequences(header[0]).trimEnd(), /^▾ ● Run 3 · Completed$/);
-    // OLD: "1m23s", "in 1.2K", "cache 56K". NEW (decisions C, E): "1m 23s", lowercase k.
-    assert.match(stripTerminalSequences(header[1]), /^│ 1m 23s · 2 tools · 1 error · in 1\.2k · cache 56k · out 789 +$/);
-    assert.equal(stripTerminalSequences(footer).trimEnd(), "▴ Collapse · Run 3");
+    assert.match(stripTerminalSequences(header).trimEnd(), /^▾ ● 2 tools · 1m 23s · 1 error$/);
+    assert.equal(stripTerminalSequences(footer).trimEnd(), "▴ Collapse");
     assert.ok(!plain(lines).join("\n").match(/End of run|Run in progress|kept open/));
     group.setLayerExpanded(false);
     const collapsed = group.render(width);
-    assert.equal(collapsed.length, 2, "two header rows when collapsed");
-    assert.equal(stripTerminalSequences(collapsed[1]), stripTerminalSequences(header[1]).replace(/^│/, " "));
-    assert.equal(stripTerminalSequences(collapsed[0]), stripTerminalSequences(header[0]).replace("▾", "▸"));
+    assert.equal(collapsed.length, 1, "one compact header row when collapsed");
+    assert.equal(stripTerminalSequences(collapsed[0]), stripTerminalSequences(header).replace("▾", "▸"));
     for (const line of [...lines, ...collapsed]) assert.equal(visibleWidth(line), width);
   });
 }
@@ -646,7 +636,7 @@ test("errors and zero notes are hidden at zero; errors drawn in error colour oth
   const cleanText = plain(clean.render(100)).join("\n");
   assert.ok(!cleanText.includes("error"));
   assert.ok(!cleanText.includes("note"));
-  assert.ok(calls.some(([color, text]) => color === "muted" && text === "1 tool"));
+  assert.ok(calls.some(([color, text]) => color === "text" && text === "1 tool"));
   calls.length = 0;
   const failed = new RunGroup({ index: 1 }, () => recording, false);
   failed.addTool(tool("bash", {}, "no", true), { timing: {} });
@@ -656,47 +646,36 @@ test("errors and zero notes are hidden at zero; errors drawn in error colour oth
   assert.ok(calls.some(([color, text]) => color === "error" && text === "1 error"));
 });
 
-test("tokens use clean in/cache/out labels and are omitted until the run has usage", () => {
-  assert.ok(!plain(statusFixture().render(100)).join("\n").includes("in "));
-  const text = plain(statusFixture({ tokens: { input: 1_234_567, cache: 999, output: 12_345 } }).render(100)).join("\n");
-  assert.ok(text.includes("in 1.2m · cache 999 · out 12k"));
+test("compact one-row header omits token segments cleanly", () => {
+  const text = plain(statusFixture({ tokens: { input: 1_234_567, cache: 999, output: 12_345 } }).render(100))[0];
+  assert.match(text, /1 tool · 1m 23s/);
   assert.ok(!/[↑⚡↓]/.test(text));
 });
 
 test("while live the duration ticks and running tools are counted; a settled run drops the count", () => {
   const live = statusFixture({ live: true });
-  // OLD row 2: "1m23s · 2 tools (1 running) · 1 note". NEW (Gate 1): duration · tools; running lives in the title.
-  assert.ok(plain(live.render(100))[1].includes("1m 23s · 2 tools"));
+  assert.ok(plain(live.render(100))[0].includes("2 tools · 1 running · 1m 23s"));
   live.setMetadata({ durationMs: 84000 });
-  assert.ok(plain(live.render(100))[1].includes("1m 24s · "));
+  assert.ok(plain(live.render(100))[0].includes("1m 24s"));
   const settled = statusFixture();
   assert.ok(!plain(settled.render(100)).join("\n").includes("running"));
 });
 
-test("a narrow block wraps row 2 between segments with the bar indent and never clips a count", () => {
+test("a narrow block stays one row, drops lower-priority segments and never clips a count", () => {
   const group = statusFixture({ errors: 2, tokens: { input: 1200, cache: 34000, output: 560 } });
   group.setMetadata({ outcome: "interrupted" });
   const lines = group.render(40);
   for (const line of lines) assert.ok(visibleWidth(line) <= 40);
   const firstChildRow = group.childRows[0].start;
   const rows = plain(lines).slice(0, firstChildRow);
-  // OLD: row 2 wrapped onto several rows. NEW (Gate 1): row 2 stays one line; whole segments are dropped instead,
-  // and status, tools and errors always survive.
-  assert.equal(rows.length, 2, "row 2 stays a single line at 40 columns");
-  assert.ok(rows[1].startsWith("│ "), "expanded metadata uses the continuous guide gutter");
-  assert.match(rows[1], /2 errors/);
-  assert.match(rows[1], /3 tools|\d+ tools?/);
-  const tight = plain(statusFixture().render(24));
-  // OLD: the wall clock stayed visible at 24 columns. NEW (Gate 1): the header has no clock; time is in row 2 only.
-  assert.ok(tight.slice(0, 3).join(" ").includes("Run 3"));
+  assert.equal(rows.length, 1, "header stays a single line at 40 columns");
+  assert.match(rows[0], /2 errors/);
+  assert.match(rows[0], /3 tools/);
   for (const line of statusFixture().render(24)) assert.ok(visibleWidth(line) <= 24);
   group.setLayerExpanded(false);
-  // OLD: a collapsed run at 40 columns was a 4+ row framed box with bar rows. NEW (Gate 1): the collapsed header
-  // is exactly the two header rows (no Collapse footer, no frame), and every row fits the width.
   const collapsedNarrow = plain(group.render(40));
-  assert.equal(collapsedNarrow.length, 2, "collapsed run is the two header rows");
-  // This fixture was marked interrupted above, so the title reads Interrupted.
-  assert.match(collapsedNarrow[0], /^▸ ● Run 3 · Interrupted/);
+  assert.equal(collapsedNarrow.length, 1, "collapsed group is one header row");
+  assert.match(collapsedNarrow[0], /^▸ ● 3 tools · Interrupted/);
   assert.ok(collapsedNarrow.every((line) => line.length <= 40));
 });
 
@@ -704,8 +683,7 @@ test("the Collapse footer line is a click target that folds the run, like the he
   const probe = () => statusFixture({ tokens: { input: 1, cache: 2, output: 3 } });
   const lines = probe().render(80);
   const footerRow = lines.length - 1;
-  // Gate 2 revision: no indent; the footer arrow aligns with the header arrow.
-  assert.equal(stripTerminalSequences(lines[footerRow]).trimEnd(), "▴ Collapse · Run 3");
+  assert.equal(stripTerminalSequences(lines[footerRow]).trimEnd(), "▴ Collapse");
   const group = probe(); group.render(80);
   assert.ok(click(group, footerRow, 80, lines.length), "footer collapse row is clickable");
   assert.equal(group.expanded, false);
@@ -750,11 +728,11 @@ test("a settled run reuses its block across renders and rebuilds it on width, th
   rec.replace();
   group.render(90);
   assert.equal(rec.built("2 tools"), 3, "a new theme object rebuilds");
-  group.setMetadata({ tokens: { input: 5, cache: 6, output: 8 } });
-  assert.match(plain(group.render(90))[1], /out 8/);
-  assert.equal(rec.built("2 tools"), 4, "a changed token sum rebuilds");
+  group.setMetadata({ durationMs: 10000 });
+  assert.match(plain(group.render(90))[0], /10s/);
+  assert.equal(rec.built("2 tools"), 4, "a changed duration rebuilds");
   group.addTool(tool("bash", {}, "ok"), { timing: {} });
-  assert.match(plain(group.render(90))[1], /3 tools/);
+  assert.match(plain(group.render(90))[0], /3 tools/);
   group.invalidate();
   group.render(90);
   assert.equal(rec.built("3 tools"), 2, "invalidate drops the cached block");

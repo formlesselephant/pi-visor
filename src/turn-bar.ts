@@ -88,7 +88,7 @@ export class TurnBar {
     if (!this.lifecycle.active || !state || !this.ctx || this.legacyRequest) return;
     this.status.update(state.source, {
       phase: state.phase, waiting: state.respondedAt === undefined,
-      startedAt: state.respondedAt, now: Date.now(),
+      startedAt: state.submittedAt, now: Date.now(),
     }, this.sink, true);
     this.restoreNativeWorking();
   };

@@ -170,11 +170,11 @@ test("Run Thought/Commentary layout: same assistant content retains stage-one fr
     const collapsed = display(group);
     t.diagnostic(JSON.stringify({ expanded, collapsed }));
     // Captured before changing the layout from the same Pi components and content (including every guide-only row).
-    assert.deepEqual(expanded, ["▾ ● Run 1 · Working", "│ 7s · 1 tool", "│ ● Commentary Before paragraph.", "│   4 lines",
+    assert.deepEqual(expanded, ["▾ ● 1 tool · 7s", "│ ● Commentary Before paragraph.", "│   4 lines",
       "│   ● Thought · ~3 out", "│     One.", "│", "│     Two.", "│   Before paragraph.", "│", "│   Second paragraph.",
       "│   After paragraph.", "│", "│   Another paragraph.", "│", "│", "│  bash", "│", "│  {",
-      '│    "command": "synthetic not executed"', "│  }", "│  synthetic output", "│", "▴ Collapse · Run 1"]);
-    assert.deepEqual(collapsed, ["▸ ● Run 1 · Working", "  7s · 1 tool"]);
+      '│    "command": "synthetic not executed"', "│  }", "│  synthetic output", "│", "▴ Collapse"]);
+    assert.deepEqual(collapsed, ["▸ ● 1 tool · 7s"]);
     assert.equal(group.model.durationMs, 7_000);
   } finally { manager.uninstallPatch(); }
 });

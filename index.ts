@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { PiHost } from "./src/pi-host.js";
 
-const visorActions = ["toggle", "open", "close", "errors"] as const;
+const visorActions = ["toggle", "open", "close", "errors", "plan"] as const;
 type VisorAction = (typeof visorActions)[number];
 
 // ── Extension entry ──────────────────────────────────────────────────────────
@@ -21,7 +21,7 @@ export default function visorExtension(pi: ExtensionAPI): void {
   });
 
   pi.registerCommand("visor", {
-    description: "Toggle or inspect Pi Visor run groups: /visor [toggle|open|close|errors]",
+    description: "Toggle or inspect Pi Visor run groups or plan: /visor [toggle|open|close|errors|plan]",
     getArgumentCompletions: (prefix) => {
       const trimmed = prefix.trim().toLowerCase();
       return visorActions
@@ -31,7 +31,15 @@ export default function visorExtension(pi: ExtensionAPI): void {
     handler: async (args, ctx) => {
       const token = args.trim().toLowerCase() || "toggle";
       if (!visorActions.includes(token as VisorAction)) {
-        ctx.ui.notify("Usage: /visor [toggle|open|close|errors]", "info");
+        ctx.ui.notify("Usage: /visor [toggle|open|close|errors|plan]", "info");
+        return;
+      }
+      if (token === "plan") {
+        const affected = host.plan.toggle(ctx);
+        host.thinking.tui?.requestRender();
+        if (!affected) {
+          ctx.ui.notify("pi-visor: no active plan", "info");
+        }
         return;
       }
       const affected = host.grouping.control(token as VisorAction);

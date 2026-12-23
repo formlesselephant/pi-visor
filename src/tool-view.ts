@@ -8,7 +8,7 @@
  * Summary rules (Gate 1 A): no arrow prefix; `  <summary> · <time>`; a failed line starts with `✗`;
  * a user-stopped tool reads `Cancelled`; a tool reads `pending` before execution and `running · 12s` while executing.
  */
-import { formatDurShort, compactResult, extractToolText } from "./format.js";
+import { formatDurSettled, formatDurShort, compactResult, extractToolText } from "./format.js";
 import { timingParts, type RecordedTiming } from "./run-style.js";
 
 /** Per-tool presentation that a Run hands to its child view. Defined here so the view has no host dependency. */
@@ -27,20 +27,22 @@ export interface GroupToolPresentation {
 
 export type ThemeLike = { fg(c: string, s: string): string; bold(s: string): string };
 
-/** How long the call took, frozen at the first render that carries a settled result. */
+/** How long the call took, preferring Pi's measured durationMs over render-time fallback. */
 export function settledDuration(
-  ctx: { state?: Record<string, unknown> } | undefined,
+  ctx: { state?: Record<string, unknown>; durationMs?: number } | undefined,
   startedAt: number | undefined,
 ): string {
+  if (typeof ctx?.durationMs === "number" && Number.isFinite(ctx.durationMs) && ctx.durationMs >= 0) {
+    return formatDurSettled(ctx.durationMs);
+  }
   if (!startedAt) return "";
   const state = ctx?.state;
   if (state && typeof state.endedAt !== "number") state.endedAt = Date.now();
   const end = typeof state?.endedAt === "number" ? state.endedAt : Date.now();
-  const ms = Math.max(0, end - startedAt);
-  return ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(2)}s`;
+  return formatDurSettled(Math.max(0, end - startedAt));
 }
 
-type GroupToolContext = { state?: Record<string, unknown>; executionStarted?: boolean; isPartial?: boolean; isError?: boolean };
+type GroupToolContext = { state?: Record<string, unknown>; durationMs?: number; executionStarted?: boolean; isPartial?: boolean; isError?: boolean };
 
 /** One call phase feeds both the prefix and the status line. */
 export function groupToolPhase(context: unknown, presentation?: GroupToolPresentation) {
@@ -108,7 +110,7 @@ export function groupFooter(
 
   const startedAt = ctx?.state?.startedAt as number | undefined;
   const dur = presentation.timing
-    ? timingParts({ durationMs: presentation.timing.durationMs }, (presentation.timing.durationMs ?? 0) >= 1000)[0]
+    ? timingParts({ durationMs: presentation.timing.durationMs }, true)[0]
     : settledDuration(ctx, startedAt);
   const durPart = dur ? ` · ${dur}` : "";
 

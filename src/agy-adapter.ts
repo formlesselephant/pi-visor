@@ -1,5 +1,5 @@
 /**
- * Stage V3 · AGY Native UI API v1 consumer.
+ * Stage V3 · AGY Native UI API v2 consumer.
  *
  * Contract types are structural and intentionally local: production code does not import the producer package.
  * API discovery/connection ownership is added below this pure normalization layer.
@@ -11,7 +11,8 @@ export type Phase = "connecting" | "thinking" | "executing" | "writing" | "waiti
 export type CloseReason = "released" | "scope_changed" | "provider_reload" | "consumer_error" | "superseded";
 
 export interface ToolSnapshot {
-  toolCallId: string; order: number; toolName: string; rawName?: string;
+  toolCallId: string; order: number; segment: number; afterContentIndex: number;
+  toolName: string; rawName?: string;
   args: { [key: string]: Json }; status: ToolStatus; outputText?: string;
   outputTruncated?: boolean; exitCode?: number; observedStartAt?: number;
   endedAt?: number; durationMs?: number; argsSummary?: string;
@@ -22,11 +23,11 @@ export interface RequestSnapshot {
   endedAt?: number; tools: readonly ToolSnapshot[];
 }
 export interface LiveSnapshot {
-  apiVersion: 1; generation: string; sessionKey: string; scopeKey: string;
+  apiVersion: 2; generation: string; sessionKey: string; scopeKey: string;
   sequence: number; requests: readonly RequestSnapshot[];
 }
 export interface RequestEvent {
-  apiVersion: 1; generation: string; sessionKey: string; scopeKey: string;
+  apiVersion: 2; generation: string; sessionKey: string; scopeKey: string;
   sequence: number; request: RequestSnapshot;
 }
 export interface HistoryEnvelope { id: string; customType: string; data: unknown }
@@ -35,12 +36,12 @@ export type HistoryResult =
   | { kind: "unsupported"; reason: "version" | "malformed" | "type" };
 export interface PresentationConnection { snapshot: LiveSnapshot; claim(): boolean; close(): void }
 export interface NativeUiApi {
-  apiVersion: 1; generation: string;
+  apiVersion: 2; generation: string;
   connect(options: { sessionKey: string; onRequest(event: RequestEvent): void; onClose(reason: CloseReason): void }): PresentationConnection | undefined;
   decodeHistory(entry: HistoryEnvelope): HistoryResult;
 }
 export interface ReadyNotice { apiVersion: number; generation: string; sessionKey: string; scopeKey: string }
-export interface DiscoverRequest { apiVersion: 1; accept(api: NativeUiApi): void }
+export interface DiscoverRequest { apiVersion: 2; accept(api: NativeUiApi): void }
 
 export interface DecodedEntry { entry: HistoryEnvelope; request: RequestSnapshot; legacy: boolean }
 
@@ -61,11 +62,11 @@ export interface AgyHost {
   warn(message: string): void;
 }
 
-const READY = "pi-agy-native:ui-ready:v1";
-const DISCOVER = "pi-agy-native:ui-discover:v1";
+const READY = "pi-agy-native:ui-ready:v2";
+const DISCOVER = "pi-agy-native:ui-discover:v2";
 const asUnsubscribe = (value: (() => void) | { unsubscribe(): void }): (() => void) =>
   typeof value === "function" ? value : () => value.unsubscribe();
-const validReady = (v: unknown): v is ReadyNotice => isObj(v) && v.apiVersion === 1 &&
+const validReady = (v: unknown): v is ReadyNotice => isObj(v) && v.apiVersion === 2 &&
   typeof v.generation === "string" && typeof v.sessionKey === "string" && typeof v.scopeKey === "string";
 
 /** Synchronous discovery and atomic ownership adapter. No run is committed or base row hidden before claim succeeds. */
@@ -108,7 +109,7 @@ export class AgyAdapter {
     this.api = undefined;
     let accepted: NativeUiApi | undefined;
     try {
-      this.bus.emit(DISCOVER, { apiVersion: 1, accept: (api: NativeUiApi) => { accepted = api; } });
+      this.bus.emit(DISCOVER, { apiVersion: 2, accept: (api: NativeUiApi) => { accepted = api; } });
     } catch { /* no compatible service */ }
     if (!accepted) {
       this.host.onLegacy(true);
@@ -116,11 +117,11 @@ export class AgyAdapter {
     }
     this.host.onLegacy(false);
     this.api = accepted;
-    if (accepted.apiVersion !== 1) { this.api = undefined; return; }
+    if (accepted.apiVersion !== 2) { this.api = undefined; return; }
     // Visor may load after Native already emitted ready. connect() snapshot supplies the current scope.
     if (connectImmediately && !this.active && !this.busy) {
       const sessionKey = this.host.sessionKey();
-      if (sessionKey) this.connect(accepted, { apiVersion: 1, generation: accepted.generation, sessionKey, scopeKey: "" }, sessionKey);
+      if (sessionKey) this.connect(accepted, { apiVersion: 2, generation: accepted.generation, sessionKey, scopeKey: "" }, sessionKey);
     }
   }
 
@@ -130,7 +131,7 @@ export class AgyAdapter {
         this.context.sessionKey === raw.sessionKey && (this.active || this.busy)) return;
     this.release("scope_changed", true);
     this.context = raw;
-    if (!this.api || this.api.apiVersion !== 1 || this.api.generation !== raw.generation) this.discover(false);
+    if (!this.api || this.api.apiVersion !== 2 || this.api.generation !== raw.generation) this.discover(false);
     const api = this.api;
     const sessionKey = this.host.sessionKey();
     if (!api || !sessionKey || sessionKey !== raw.sessionKey) return;
@@ -163,13 +164,13 @@ export class AgyAdapter {
       return;
     }
     this.connection = conn;
-    if (conn.snapshot.apiVersion !== 1 || conn.snapshot.generation !== ready.generation ||
+    if (conn.snapshot.apiVersion !== 2 || conn.snapshot.generation !== ready.generation ||
         conn.snapshot.sessionKey !== sessionKey || (ready.scopeKey && conn.snapshot.scopeKey !== ready.scopeKey) ||
         !Number.isInteger(conn.snapshot.sequence)) {
       this.fail(conn);
       return;
     }
-    this.context = { apiVersion: 1, generation: conn.snapshot.generation, sessionKey: conn.snapshot.sessionKey, scopeKey: conn.snapshot.scopeKey };
+    this.context = { apiVersion: 2, generation: conn.snapshot.generation, sessionKey: conn.snapshot.sessionKey, scopeKey: conn.snapshot.scopeKey };
     const persisted = history.supported.map((entry) => entry.request);
     const settledIds = new Set(persisted.filter((request) => request.outcome !== "running").map((request) => request.requestId));
     // A reconnect must respect the same terminal fence as an incoming event.
@@ -199,7 +200,7 @@ export class AgyAdapter {
 
   private receive(event: RequestEvent): void {
     if (this.stopped || !this.connection || !this.context || !this.active) return;
-    if (event.apiVersion !== 1 || event.generation !== this.context.generation ||
+    if (event.apiVersion !== 2 || event.generation !== this.context.generation ||
         event.sessionKey !== this.context.sessionKey || event.scopeKey !== this.context.scopeKey ||
         !Number.isInteger(event.sequence) || event.sequence <= this.sequence || !validRequest(event.request)) return;
 
@@ -277,7 +278,10 @@ export function validRequest(value: unknown): value is RequestSnapshot {
   if (value.startedAt !== undefined && !validNum(value.startedAt)) return false;
   if (value.endedAt !== undefined && !validNum(value.endedAt)) return false;
   return value.tools.every((tool) => isObj(tool) && typeof tool.toolCallId === "string" &&
-    Number.isInteger(tool.order) && (tool.order as number) >= 0 && typeof tool.toolName === "string" &&
+    Number.isSafeInteger(tool.order) && (tool.order as number) >= 0 &&
+    Number.isSafeInteger(tool.segment) && (tool.segment as number) >= 0 &&
+    Number.isSafeInteger(tool.afterContentIndex) && (tool.afterContentIndex as number) >= -1 &&
+    typeof tool.toolName === "string" &&
     !!tool.toolName && isObj(tool.args) && isJson(tool.args) && STATUSES.has(tool.status as ToolStatus) &&
     (tool.rawName === undefined || typeof tool.rawName === "string") &&
     (tool.argsSummary === undefined || typeof tool.argsSummary === "string") &&

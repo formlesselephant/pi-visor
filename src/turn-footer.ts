@@ -97,7 +97,7 @@ export class TurnFooterStore {
     if (!terminal && this.activity.startIds.has(boundary.id) && this.activity.startLeaf !== boundary.id) return;
     const data: FooterData = { schemaVersion: 1, boundaryEntryId: boundary.id,
       target: { kind: final ? "answer" : "terminal", entryId: target.id }, outcome: state.outcome };
-    if (state.respondedAt !== undefined && Number.isFinite(state.respondedAt) && Number.isFinite(state.endedAt) && state.endedAt >= state.respondedAt) data.durationMs = state.endedAt - state.respondedAt;
+    if (Number.isFinite(state.submittedAt) && Number.isFinite(state.endedAt) && state.endedAt >= state.submittedAt) data.durationMs = state.endedAt - state.submittedAt;
     if (!validAssociation(data, branch, branch.length)) return;
     const key = footerKey(data); const existing = this.records().find((r) => footerKey(r.data) === key);
     if (existing || this.submitting.has(key)) return existing;

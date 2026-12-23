@@ -1,6 +1,6 @@
 /** P0: instance-local request clock. Rendering reads frozen facts; it never advances or settles this state. */
 import type { Phase, RequestOutcome, RequestSnapshot } from "./agy-adapter.js";
-import { formatDurShort } from "./format.js";
+import { formatDurSettled } from "./format.js";
 
 export type ResponseEvidence = "thinking-start" | "content-or-tool";
 
@@ -25,8 +25,8 @@ interface Activity extends ActivitySnapshot {
 
 export function activitySummary(state: ActivitySnapshot): string {
   const label = { completed: "Completed", failed: "Failed", cancelled: "Cancelled", interrupted: "Interrupted", unknown: "Ended" }[state.outcome ?? "unknown"];
-  return state.respondedAt === undefined || state.endedAt === undefined ? label
-    : `${label} · ${formatDurShort(Math.max(0, state.endedAt - state.respondedAt))}`;
+  return state.endedAt === undefined ? label
+    : `${label} · ${formatDurSettled(Math.max(0, state.endedAt - state.submittedAt))}`;
 }
 
 export class RequestLifecycle {

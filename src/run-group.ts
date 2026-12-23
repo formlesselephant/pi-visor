@@ -393,9 +393,9 @@ export class RunGroup extends Container {
       const lines = [...firstLines, ...restLines];
       const errorHits = w < 3 ? [] : parts.errorRanges
         .map((range: StatusErrorRange) => ({
-          row: firstLines.length + range.row,
-          startX: Math.min(w, INDENT + range.startX),
-          endX: Math.min(w, INDENT + range.endX),
+          row: range.row,
+          startX: Math.min(w, range.startX),
+          endX: Math.min(w, range.endX),
         }))
         .filter((hit) => hit.endX > hit.startX);
       const result = { key, theme: t, lines, errorHits };
@@ -438,9 +438,7 @@ export class RunGroup extends Container {
       }
       if (lastWasBoxed) lines.push(bar(""));
       this.parentMouseRows.add(lines.length);
-      const footerLabel = this.errorFilter
-        ? `Collapse · Run ${this.model.index} (errors only)`
-        : `Collapse · Run ${this.model.index}`;
+      const footerLabel = this.errorFilter ? "Collapse (errors only)" : "Collapse";
       const collapse = `${t.fg("accent", "▴")} ${t.fg("muted", footerLabel)}`;
       lines.push(fitLine(truncateToWidth(collapse, Math.max(1, w - rightPad), "…"), w));
       // Gate 2 revision: a continuous guide connects the aligned header/footer arrows.

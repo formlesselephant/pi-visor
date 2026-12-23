@@ -169,6 +169,13 @@ export function toolArgSummary(name: string, args: Record<string, unknown>): str
       return truncateArg(args.subject ?? "", 60);
     case "TaskUpdate":
       return [args.taskId, args.status, args.subject ? truncateArg(args.subject, 60) : ""].filter(Boolean).join(" ");
+    case "visor_plan": {
+      if (!Array.isArray(args.steps)) return "";
+      if (args.steps.length === 0) return "clear";
+      const nonSkipped = args.steps.filter((s) => !s || typeof s !== "object" || (s as { status?: unknown }).status !== "skipped");
+      const done = nonSkipped.filter((s) => s && typeof s === "object" && (s as { status?: unknown }).status === "completed").length;
+      return `${done}/${nonSkipped.length}`;
+    }
     case "read":
     case "read_file":
     case "view_file":

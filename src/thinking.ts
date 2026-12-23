@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Spacer, type TuiMouseEvent } from "@earendil-works/pi-tui";
-import { formatDurShort, formatTokensShort, renderSimpleMarkdown, themeFg, wrapPlain } from "./format.js";
+import { formatDurSettled, formatDurShort, formatTokensShort, renderSimpleMarkdown, themeFg, wrapPlain } from "./format.js";
 import { loadAssistantMessageModule } from "./pi-modules.js";
 
 /** Add the thought-expansion accessors to a prototype and return the function that removes them again. */
@@ -343,7 +343,7 @@ export class ThinkingManager {
     const tokens = live ? Math.round(this.chars / 4) : (frozen?.tokens ?? 0);
     const label = themeFg(this.ctx, "text", live ? "Thinking" : "Thought");
     const stats: string[] = [];
-    if (durMs !== undefined) stats.push(formatDurShort(durMs));
+    if (durMs !== undefined) stats.push(live ? formatDurShort(durMs) : formatDurSettled(durMs));
     // Character-derived figures are estimates, including historical content without provider usage.
     if (tokens > 0) stats.push(`~${formatTokensShort(tokens)} out`);
     const meta = stats.length ? themeFg(this.ctx, "muted", ` · ${stats.join(" · ")}`) : "";

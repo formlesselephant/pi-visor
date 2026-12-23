@@ -1,81 +1,71 @@
 ## Working
-▾ ● Run 1 · Working                                                     10:04:12
-│ 1m 12s · 1 tool
+▾ ● 1 tool · 1 running · 1m 12s
 │ ● Bash(npm run check)
 │   running
-▴ Collapse · Run 1
+▴ Collapse
 
 ## Waiting for permission
-▾ ● Run 1 · Waiting for permission                                      10:04:12
-│ 1m 12s · 1 tool
+▾ ● 1 tool · 1 running · Waiting for permission · 1m 12s
 │ ● Bash(npm run check)
 │   running
-▴ Collapse · Run 1
+▴ Collapse
 
 ## Waiting for answer
-▾ ● Run 1 · Waiting for answer                                          10:04:12
-│ 1m 12s · 1 tool
+▾ ● 1 tool · 1 running · Waiting for answer · 1m 12s
 │ ● Bash(npm run check)
 │   running
-▴ Collapse · Run 1
+▴ Collapse
 
 ## Completed (collapsed, tasks + usage)
-▸ ● Run 1 · Completed                                                   10:04:12
-  1m 12s · 1 tool · tasks 3/8 · in 1.2k · cache r12k w2.0k · out 320
+▸ ● 1 tool · 1m 12s · tasks 3/8
 
 ## Failed (expanded error)
-▾ ● Run 1 · Failed                                                      10:04:12
-│ 1m 12s · 1 tool · 1 error
-│ ● Bash(npm test)
+▾ ✗ 1 tool · Failed · 1m 12s · 1 error
+│ ✗ Bash(npm test)
 │   ✗ exit 1 · 8s
 │   Assertion failed: expected 2, received 1
 │   Exit code: 1
-▴ Collapse · Run 1
+▴ Collapse
 
 ## Cancelled
-▾ ● Run 1 · Cancelled                                                   10:04:12
-│ 1m 12s · 1 tool
+▾ ● 1 tool · Cancelled · 1m 12s
 │ ● Bash(sleep 30)
 │   Cancelled · 8s
-▴ Collapse · Run 1
+▴ Collapse
 
 ## Native edit diff
-▾ ● Run 1 · Completed                                                   10:04:12
-│ 1m 12s · 1 tool
+▾ ● 1 tool · 1m 12s
 │ ● Edit(example.ts)
 │   Applied edit · 8s
 │   -1 export const enabled = false;
 │   +1 export const enabled = true;
 │   Successfully replaced 1 block(s) in example.ts.
-▴ Collapse · Run 1
+▴ Collapse
 
 ## Native image (text-terminal fallback)
-▾ ● Run 1 · Completed                                                   10:04:12
-│ 1m 12s · 1 tool
+▾ ● 1 tool · 1m 12s
 │ ● Read(pixel.png)
 │   Done
 │
 │   [Image: [image/png] 1x1]
-▴ Collapse · Run 1
+▴ Collapse
 
 ## Truncated output
-▾ ● Run 1 · Completed                                                   10:04:12
-│ 1m 12s · 1 tool
+▾ ● 1 tool · 1m 12s
 │ ● Bash(find src -type f)
 │   3 lines · 8s
 │   src/main.ts
 │   src/model.ts
 │   (output truncated)
-▴ Collapse · Run 1
+▴ Collapse
 
 ## /visor errors
-▾ ● Run 1 · Completed                                                   10:04:12
-│ 1m 12s · 2 tools · 1 error
-│ ● Bash(exit 2)
+▾ ● 2 tools · 1m 12s · 1 error
+│ ✗ Bash(exit 2)
 │   ✗ exit 2 · 8s
 │   Permission denied
 │   Exit code: 2
-▴ Collapse · Run 1 (errors only)
+▴ Collapse (errors only)
 
 ## No-tool lightweight summary
 Completed · 1m 12s · in 1.2k · out 320

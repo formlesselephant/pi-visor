@@ -1,6 +1,6 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { formatDurShort, formatTime } from "./format.js";
+import { formatDurSettled, formatTime } from "./format.js";
 
 export type RunTheme = Pick<Theme, "fg" | "bg" | "bold">;
 export type ThemeSource = () => RunTheme;
@@ -13,8 +13,8 @@ export function timingParts(timing: RecordedTiming, shortDuration = false): stri
     parts.push(formatTime(timing.timestamp));
   }
   if (typeof timing.durationMs === "number" && Number.isFinite(timing.durationMs) && timing.durationMs >= 0) {
-    parts.push(shortDuration ? formatDurShort(timing.durationMs)
-      : timing.durationMs < 1000 ? `${timing.durationMs}ms` : `${(timing.durationMs / 1000).toFixed(2)}s`);
+    void shortDuration;
+    parts.push(formatDurSettled(timing.durationMs));
   }
   return parts;
 }

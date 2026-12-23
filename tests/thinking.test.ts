@@ -157,10 +157,10 @@ test("live thinking keeps counting even though resolveSnap synthesises a snapsho
 		now += 30_000;
 		calls.length = 0;
 		const frozen = lines(owner)[0];
-		assert.match(frozen, /^● Thought · 4s/, `frozen thought is static at its frozen duration: ${frozen}`);
+		assert.match(frozen, /^● Thought · 5s/, `frozen thought rounds 4.5s to 5s: ${frozen}`);
 		assert.ok(calls.some(([role, text]) => role === "dim" && text === "●"));
 		assert.ok(calls.some(([role, text]) => role === "text" && text === "Thought"));
-		assert.ok(calls.some(([role, text]) => role === "muted" && text.includes("4s")));
+		assert.ok(calls.some(([role, text]) => role === "muted" && text.includes("5s")));
 	} finally {
 		manager.uninstallPatch();
 		Date.now = realNow;

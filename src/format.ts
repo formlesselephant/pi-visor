@@ -15,10 +15,27 @@ export function formatTokensShort(n: number): string {
 }
 
 /**
- * Architecture v3 §2 and UI decision E: durations with a space between units (`8s`, `1m 12s`, `1h 5m`).
+ * Live stopwatch formatter: floors to whole seconds (`0s`, `1s`, `1m 12s`, `1h 5m`).
  */
 export function formatDurShort(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  if (m < 60) return r ? `${m}m ${r}s` : `${m}m`;
+  const h = Math.floor(m / 60);
+  const rm = m % 60;
+  return rm ? `${h}h ${rm}m` : `${h}h`;
+}
+
+/**
+ * Settled duration formatter: `< 1s` displays rounded milliseconds (`800ms`);
+ * `>= 1s` rounds to whole seconds (`2s`, `1m`, `1m 12s`, `1h 5m`).
+ */
+export function formatDurSettled(ms: number): string {
+  const safe = Math.max(0, Number.isFinite(ms) ? ms : 0);
+  if (safe < 1000) return `${Math.round(safe)}ms`;
+  const s = Math.round(safe / 1000);
   if (s < 60) return `${s}s`;
   const m = Math.floor(s / 60);
   const r = s % 60;

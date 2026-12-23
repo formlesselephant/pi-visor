@@ -55,20 +55,20 @@ test("rapid deltas publish at most one native label per throttle window", () => 
   const s = setup();
   try {
     s.handlers.get("agent_start")!({}, s.ctx);
-    // Submission latency is excluded. The first actual delta starts the 0s clock.
+    // Total clock starts at submission (submittedAt), so Waiting -> Working never jumps back to 0s.
     const assistant = startAssistant(s);
     now += 2000;
     assistant.delta("xxxxxxxx"); assistant.delta("yyyyyyyy");
-    assert.match(s.text(), /Working · 0s$/);
+    assert.match(s.text(), /Working · 2s$/);
     now += 2000;
     assistant.delta("zzzzzzzz"); assistant.delta("aaaaaaaa");
     const rendered = s.text(); assistant.end();
     s.handlers.get("agent_settled")!({ aborted: false }, s.ctx);
     assert.equal(s.messages().length, 3);
-    assert.match(rendered, /^Working · 2s$/);
+    assert.match(rendered, /^Working · 4s$/);
     assert.equal(s.text(), "", "terminal status is removed, not left above the editor");
     assert.equal(s.bar.snapshot?.outcome, "completed");
-    assert.equal(s.bar.snapshot!.endedAt! - s.bar.snapshot!.respondedAt!, 2000);
+    assert.equal(s.bar.snapshot!.endedAt! - s.bar.snapshot!.submittedAt, 4000);
   } finally {
     s.handlers.get("session_shutdown")!({}, s.ctx);
     Date.now = realNow;
@@ -82,7 +82,7 @@ test("Pi agent start publishes Waiting to the native loader without installing a
   s.ctx.ui.setWorkingIndicator = () => { effects.push("options"); };
   try {
     s.handlers.get("agent_start")!({}, s.ctx);
-    assert.equal(s.text(), "Waiting");
+    assert.equal(s.text(), "Waiting · 0s");
     assert.deepEqual(s.widgets, []);
     assert.deepEqual(effects, []);
   } finally { s.bar.dispose(); }
@@ -114,7 +114,7 @@ test("P0 bar: empty/whitespace placeholders and tool argument fragments stay Wai
       s.handlers.get("message_update")!({ message: { ...message }, assistantMessageEvent: { type, delta } }, s.ctx);
     }
     t.mock.timers.tick(9000);
-    assert.equal(s.text(), "Waiting");
+    assert.equal(s.text(), "Waiting · 9s");
     assert.equal(s.bar.snapshot!.respondedAt, undefined);
   } finally { s.handlers.get("session_shutdown")!({}, s.ctx); }
 });
@@ -141,10 +141,10 @@ test("stage one: only the live bound thinking block starts Working; duplicate st
     emit("message_end", { message: { ...late, stopReason: "stop" } });
     emit("message_update", textDelta("ambiguous response", unrelated));
     for (const index of [undefined, -1, 0.5, 1, 3]) send({ ...current }, index);
-    assert.equal(s.text(), "Waiting");
+    assert.equal(s.text(), "Waiting · 2s");
     assert.equal(s.bar.snapshot!.respondedAt, undefined);
     t.mock.timers.tick(2_000); send({ ...current }, 0);
-    assert.equal(s.text(), "Working · 0s");
+    assert.equal(s.text(), "Working · 4s");
     assert.equal(s.bar.snapshot!.respondedAt, FIXED_NOW + 4_000);
     assert.equal(s.bar.snapshot!.contentRespondedAt, undefined);
     t.mock.timers.tick(4_000); send({ ...current }, 0);
@@ -153,11 +153,11 @@ test("stage one: only the live bound thinking block starts Working; duplicate st
     t.mock.timers.tick(4_000);
     current.content[0].thinking = "synthetic";
     send({ ...current }, 0); // Both facts can be present in the same public observation.
-    assert.equal(s.text(), "Working · 8s");
+    assert.equal(s.text(), "Working · 12s");
     assert.equal(s.bar.snapshot!.contentRespondedAt, FIXED_NOW + 12_000);
     t.mock.timers.tick(3_000); emit("agent_settled", { aborted: true });
     assert.equal(s.bar.snapshot!.outcome, "cancelled");
-    assert.equal(s.bar.snapshot!.endedAt! - s.bar.snapshot!.respondedAt!, 11_000);
+    assert.equal(s.bar.snapshot!.endedAt! - s.bar.snapshot!.submittedAt, 15_000);
   } finally { s.bar.dispose(); }
 });
 
@@ -172,7 +172,7 @@ test("stage one: repeating an accepted continuity-only partial does not qualify 
     emit("agent_start"); emit("message_start", { message: initial });
     t.mock.timers.tick(4_000); update(partial); // Envelope match, not a strong start binding.
     t.mock.timers.tick(2_000); update(partial); update({ ...partial, timestamp: Date.now() });
-    assert.equal(s.text(), "Waiting");
+    assert.equal(s.text(), "Waiting · 6s");
     assert.equal(s.bar.snapshot!.respondedAt, undefined);
     emit("message_end", { message: { ...partial, timestamp: Date.now(), stopReason: "aborted" } });
     emit("agent_settled");
@@ -187,17 +187,17 @@ test("P0 bar: long silent tools and permission/question waits advance the same f
   try {
     s.handlers.get("agent_start")!({}, s.ctx); t.mock.timers.tick(4000);
     s.handlers.get("tool_execution_start")!({ toolCallId: "tool-1", toolName: "bash" }, s.ctx);
-    assert.match(s.text(), /Working · 0s$/);
+    assert.match(s.text(), /Working · 4s$/);
     assert.equal(s.bar.snapshot!.respondedAt, s.bar.snapshot!.contentRespondedAt, "direct tool records both facts together");
-    t.mock.timers.tick(12_000); assert.match(s.text(), /Working · 12s$/);
+    t.mock.timers.tick(12_000); assert.match(s.text(), /Working · 16s$/);
     s.handlers.get("ui_prompt_start")!({ kind: "confirm" }, s.ctx);
-    t.mock.timers.tick(5_000); assert.match(s.text(), /Waiting for permission · 17s$/);
+    t.mock.timers.tick(5_000); assert.match(s.text(), /Waiting for permission · 21s$/);
     s.handlers.get("ui_prompt_end")!({}, s.ctx);
     s.handlers.get("ui_prompt_start")!({ kind: "input" }, s.ctx);
-    t.mock.timers.tick(55_000); assert.match(s.text(), /Waiting for answer · 1m 12s$/);
+    t.mock.timers.tick(55_000); assert.match(s.text(), /Waiting for answer · 1m 16s$/);
     s.handlers.get("ui_prompt_end")!({}, s.ctx);
     const assistant = startAssistant(s); assistant.delta("final");
-    assert.match(s.text(), /Working · 1m 12s$/);
+    assert.match(s.text(), /Working · 1m 16s$/);
     assistant.end();
     assert.match(s.text(), /Working/);
     s.handlers.get("agent_settled")!({ aborted: false }, s.ctx);
@@ -211,9 +211,9 @@ test("P0 bar: prompts before first response show their true reason without start
   try {
     s.handlers.get("agent_start")!({}, s.ctx);
     s.handlers.get("ui_prompt_start")!({ kind: "input" }, s.ctx);
-    assert.match(s.text(), /Waiting for answer$/);
+    assert.match(s.text(), /^Waiting for answer · 0s$/);
     assert.equal(s.bar.snapshot!.respondedAt, undefined);
-    s.handlers.get("ui_prompt_end")!({}, s.ctx); assert.equal(s.text(), "Waiting");
+    s.handlers.get("ui_prompt_end")!({}, s.ctx); assert.equal(s.text(), "Waiting · 0s");
   } finally { s.handlers.get("session_shutdown")!({}, s.ctx); }
 });
 
@@ -227,11 +227,11 @@ test("P0 bar: new user request rejects old assistant deltas/ends and old real to
     s.handlers.get("message_start")!({ message: old }, s.ctx);
     const firstId = s.bar.snapshot!.id; t.mock.timers.tick(5000);
     s.handlers.get("message_start")!({ message: { role: "user" } }, s.ctx);
-    assert.notEqual(s.bar.snapshot!.id, firstId); assert.equal(s.text(), "Waiting");
+    assert.notEqual(s.bar.snapshot!.id, firstId); assert.equal(s.text(), "Waiting · 0s");
     s.handlers.get("message_update")!({ message: old, assistantMessageEvent: { type: "text_delta", delta: "late" } }, s.ctx);
     s.handlers.get("message_end")!({ message: { ...old, stopReason: "stop" } }, s.ctx);
     s.handlers.get("tool_execution_start")!({ toolCallId: "old-tool", toolName: "bash" }, s.ctx);
-    t.mock.timers.tick(5000); assert.equal(s.text(), "Waiting");
+    t.mock.timers.tick(5000); assert.equal(s.text(), "Waiting · 5s");
     assert.equal(s.bar.snapshot!.respondedAt, undefined);
   } finally { s.handlers.get("session_shutdown")!({}, s.ctx); }
 });
@@ -246,7 +246,7 @@ test("Waiting, Working and wait reasons are passed unstyled to Pi's native loade
     s.handlers.get("ui_prompt_end")!({}, s.ctx);
     s.handlers.get("ui_prompt_start")!({ kind: "input" }, s.ctx);
     const labels = s.messages();
-    assert.equal(labels[0], "Waiting");
+    assert.equal(labels[0], "Waiting · 0s");
     assert.ok(labels.some((text) => text.startsWith("Working ·")));
     assert.ok(labels.some((text) => text.startsWith("Waiting for permission")));
     assert.ok(labels.some((text) => text.startsWith("Waiting for answer")));
