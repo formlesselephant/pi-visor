@@ -15,7 +15,7 @@ const base = themeModule.theme as RunTheme;
 /** The Run theme is an explicit fg/bg/bold surface, exactly as production passes it. */
 const runTheme = (): RunTheme => ({ fg: base.fg.bind(base), bg: base.bg.bind(base), bold: base.bold.bind(base) });
 before(() => { assert.ok(patchToolExecutionComponent()); });
-const plain = (component: { render(width: number): string[] }, width = 100) =>
+const plain = (component: { render(width: number): readonly string[] }, width = 100) =>
   component.render(width).map(stripTerminalSequences).join("\n");
 
 /** Minimal live host: the real transcript seams, a fake renderer, no provider and no real session. */

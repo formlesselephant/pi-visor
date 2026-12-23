@@ -549,13 +549,14 @@ export class TranscriptGrouping {
         const firstInner = (child as { contentContainer?: { children?: Component[] } }).contentContainer?.children?.[0];
         if (firstInner?.constructor?.name === "Spacer") {
           const spacer = firstInner as Spacer;
+          const spacerLines = firstInner as unknown as { lines: number };
           if (prev && isGrayBox(prev)) {
-            if (spacer.lines !== 0) {
-              spacer.lines = 0;
+            if (spacerLines.lines !== 0) {
+              spacerLines.lines = 0;
               this.suppressedLeadingSpacers.add(spacer);
             }
           } else if (this.suppressedLeadingSpacers.has(spacer)) {
-            spacer.lines = 1;
+            spacerLines.lines = 1;
             this.suppressedLeadingSpacers.delete(spacer);
           }
         }
@@ -575,7 +576,7 @@ export class TranscriptGrouping {
       if (child.constructor?.name === "AssistantMessageComponent") {
         const firstInner = (child as { contentContainer?: { children?: Component[] } }).contentContainer?.children?.[0];
         if (firstInner?.constructor?.name === "Spacer" && this.suppressedLeadingSpacers.has(firstInner as Spacer)) {
-          (firstInner as Spacer).lines = 1;
+          (firstInner as unknown as { lines: number }).lines = 1;
           this.suppressedLeadingSpacers.delete(firstInner as Spacer);
         }
       }

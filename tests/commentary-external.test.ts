@@ -113,19 +113,19 @@ test("AGY v2: applies immutable segment and afterContentIndex anchors to interle
     const owner = new Pi.AssistantMessageComponent(message, true, undefined, undefined, 2);
     chat.addChild(owner);
 
-    const request = {
+    const request: import("../src/agy-adapter.js").RequestSnapshot = {
       requestId: "agy-v2-1",
       boundaryEntryId: "u1",
       revision: 1,
-      outcome: "completed" as const,
-      phase: "idle" as const,
+      outcome: "completed",
+      phase: "idle",
       startedAt: 1_000,
       endedAt: 5_000,
       tools: [
-        { toolCallId: "a1", order: 0, segment: 0, afterContentIndex: 1, toolName: "read", args: { path: "a.ts" }, status: "completed" as const, outputText: "hello", durationMs: 20 },
-        { toolCallId: "a2", order: 1, segment: 0, afterContentIndex: 1, toolName: "read", args: { path: "b.ts" }, status: "completed" as const, outputText: "world", durationMs: 30 },
-        { toolCallId: "a3", order: 2, segment: 0, afterContentIndex: 2, toolName: "bash", args: { command: "ls" }, status: "completed" as const, outputText: "a.ts", durationMs: 40 },
-        { toolCallId: "a4", order: 3, segment: 1, afterContentIndex: 3, toolName: "edit", args: { path: "b.ts" }, status: "completed" as const, outputText: "ok", durationMs: 50 },
+        { toolCallId: "a1", order: 0, segment: 0, afterContentIndex: 1, toolName: "read", args: { path: "a.ts" }, status: "completed", outputText: "hello", durationMs: 20 },
+        { toolCallId: "a2", order: 1, segment: 0, afterContentIndex: 1, toolName: "read", args: { path: "b.ts" }, status: "completed", outputText: "world", durationMs: 30 },
+        { toolCallId: "a3", order: 2, segment: 0, afterContentIndex: 2, toolName: "bash", args: { command: "ls" }, status: "completed", outputText: "a.ts", durationMs: 40 },
+        { toolCallId: "a4", order: 3, segment: 1, afterContentIndex: 3, toolName: "edit", args: { path: "b.ts" }, status: "completed", outputText: "ok", durationMs: 50 },
       ],
     };
     assert.ok(grouping.applyAgyRequest(request, owner, false, "u1"));

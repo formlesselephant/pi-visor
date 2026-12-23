@@ -42,7 +42,7 @@ export default function visorExtension(pi: ExtensionAPI): void {
         }
         return;
       }
-      const affected = host.grouping.control(token as VisorAction);
+      const affected = host.grouping.control(token as Exclude<VisorAction, "plan">);
       host.thinking.tui?.requestRender();
       if (!affected) {
         ctx.ui.notify("pi-visor: no grouped tool runs in current transcript", "info");

@@ -8,7 +8,7 @@ import { ThinkingManager, type ThoughtLine } from "../src/thinking.js";
 Pi.initTheme("dark");
 const themeModule = await import(new URL("./modes/interactive/theme/theme.js", import.meta.resolve("@earendil-works/pi-coding-agent")).href);
 const WIDTH = 100;
-const display = (component: { render(width: number): string[] }) => component.render(WIDTH).map((row) => stripTerminalSequences(row).trimEnd());
+const display = (component: { render(width: number): readonly string[] }) => component.render(WIDTH).map((row) => stripTerminalSequences(row).trimEnd());
 const text = (value: string) => ({ type: "text", text: value });
 const thought = (thinking = "") => ({ type: "thinking", thinking });
 const toolCall = { type: "toolCall", id: "layout-synth", name: "bash", arguments: { command: "synthetic not executed" } };

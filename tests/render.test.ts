@@ -238,11 +238,11 @@ test("live generic and passthrough clocks start only when execution starts", (t)
     now += 1250;
     c.updateResult({ content: [{ type: "text", text: "body one\nbody two" }], isError: false });
     const collapsedFooter = footerOf(content(c));
-    assert.match(collapsedFooter, /2 lines · \d\d:\d\d:\d\d · 1\.25s$/);
+    assert.match(collapsedFooter, /2 lines · \d\d:\d\d:\d\d · 1s$/);
     now += 10000;
     c.setExpanded(true);
     const expanded = content(c);
-    assert.match(expanded.at(-1)!, /— \d\d:\d\d:\d\d • 1\.25s$/);
+    assert.match(expanded.at(-1)!, /— \d\d:\d\d:\d\d • 1s$/);
     c.setExpanded(false);
     assert.equal(footerOf(content(c)), collapsedFooter, name);
   }
@@ -277,7 +277,7 @@ test("rebuilt passthrough raw fallback omits the invented 0ms footer", () => {
 test("duration freezes when the result settles", async () => {
   const c = component("bash", { command: "x" });
   c.updateResult({ content: [{ type: "text", text: "a\nb" }], isError: false });
-  const timing = (lines: string[]) => (lines.map(strip).join("\n").match(/(\d+(?:\.\d+)?)(ms|s)\b/) ?? [])[0];
+  const timing = (lines: readonly string[]) => (lines.map(strip).join("\n").match(/(\d+(?:\.\d+)?)(ms|s)\b/) ?? [])[0];
   const first = timing(c.render(WIDTH));
   await new Promise((r) => setTimeout(r, 1100));
   c.setExpanded(true);

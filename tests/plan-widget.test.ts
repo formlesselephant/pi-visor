@@ -9,6 +9,7 @@ import {
   PlanWidget,
   PlanWidgetComponent,
   planStats,
+  type PlanState,
 } from "../src/plan-widget.js";
 import { toolArgSummary } from "../src/tool-args.js";
 import type { RunTheme } from "../src/run-style.js";
@@ -186,8 +187,10 @@ test("settlement auto-collapses clean runs, keeps failed open, and marks aborted
 
   // Aborted plan does not fake completed
   store.settle(true);
-  assert.equal(store.state!.outcome, "cancelled");
-  assert.equal(store.state!.expanded, false);
+  const cancelledState = store.state as PlanState | null;
+  assert.ok(cancelledState);
+  assert.equal(cancelledState.outcome, "cancelled");
+  assert.equal(cancelledState.expanded, false);
   assert.match(widget.render(48)[0], /^  ▸ Plan · 1\/2 · cancelled\s+$/);
 
   // All-skipped plan shows 0/0
@@ -268,7 +271,9 @@ test("invalid payloads are rejected without corrupting existing state", () => {
 test("PlanWidget wires tool, EventBus, widget lifecycle, and dispose cleanly", async () => {
   const handlers = new Map<string, Array<(event: unknown, ctx: unknown) => unknown>>();
   const eventHandlers = new Map<string, Array<(payload: unknown) => void>>();
-  let registeredTool: { name: string; execute: (...args: unknown[]) => Promise<{ isError?: boolean; content: Array<{ text: string }> }> } | null = null;
+  type RegisteredTool = { name: string; execute: (...args: unknown[]) => Promise<{ isError?: boolean; content: Array<{ text: string }> }> };
+  let registeredTool: RegisteredTool | null = null;
+  const setTool = (tool: RegisteredTool) => { registeredTool = tool; };
   const widgetCalls: Array<{ key: string; content: unknown; options?: unknown }> = [];
   let renderRequests = 0;
   let unsubCount = 0;
@@ -291,8 +296,8 @@ test("PlanWidget wires tool, EventBus, widget lifecycle, and dispose cleanly", a
         for (const fn of eventHandlers.get(channel) ?? []) fn(payload);
       },
     },
-    registerTool(tool: typeof registeredTool) {
-      registeredTool = tool;
+    registerTool(tool: RegisteredTool) {
+      setTool(tool);
     },
   };
 
@@ -309,7 +314,9 @@ test("PlanWidget wires tool, EventBus, widget lifecycle, and dispose cleanly", a
 
   const host = new PlanWidget();
   host.install(pi as never);
-  assert.equal(registeredTool?.name, PLAN_TOOL_NAME);
+  const tool = registeredTool as RegisteredTool | null;
+  assert.ok(tool);
+  assert.equal(tool.name, PLAN_TOOL_NAME);
 
   // EventBus update after session_start
   for (const fn of handlers.get("session_start") ?? []) fn({}, ctx);
@@ -324,7 +331,7 @@ test("PlanWidget wires tool, EventBus, widget lifecycle, and dispose cleanly", a
   assert.ok(renderRequests >= 1);
 
   // Tool execution updates and reports concise summary
-  const okResult = await registeredTool!.execute(
+  const okResult = await tool.execute(
     "call-1",
     { steps: [{ title: "Scan", status: "completed" }, { title: "Fix", status: "completed" }] },
     undefined,
@@ -335,7 +342,7 @@ test("PlanWidget wires tool, EventBus, widget lifecycle, and dispose cleanly", a
   assert.equal(okResult.content[0].text, "Plan updated: 2/2 completed");
 
   // Invalid tool execution returns isError without wiping existing state
-  const errResult = await registeredTool!.execute(
+  const errResult = await tool.execute(
     "call-2",
     { steps: [{ title: "Oops", status: "bogus" }] },
     undefined,
