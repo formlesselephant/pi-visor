@@ -166,11 +166,10 @@ test("top-level spacing: tight below gray boxes, exactly one blank row everywher
     grouping.beforeMessage({ role: "user", timestamp: 1_000 });
     chat.addChild(userMsg);
 
-    // Thought directly below user gray box -> tight (0 blank uncolored rows).
+    // Thought directly below user gray box followed by a tool -> adopted into RunGroup, sitting flush under user gray box.
     const thoughtOnly = new Pi.AssistantMessageComponent(assistantMsg([thoughtBlock("thinking")], "stop"), true, undefined, undefined, 2);
     chat.addChild(thoughtOnly);
 
-    // Tool bar below thought -> 1 blank row above tool bar.
     const t1 = makeTool("s1");
     chat.addChild(t1);
     t1.updateResult({ content: [{ type: "text", text: "ok" }], isError: false });
@@ -186,22 +185,36 @@ test("top-level spacing: tight below gray boxes, exactly one blank row everywher
 
     const rendered = chat.render(80);
     const plain = rendered.map(stripTerminalSequences);
-    const thoughtRow = plain.findIndex((line) => line.includes("● Thought"));
     const firstToolsRow = plain.findIndex((line) => line.includes("1 tool"));
     const proseRow = plain.findIndex((line) => line.includes("Summary text."));
     const secondToolsRow = plain.findIndex((line, idx) => idx > proseRow && line.includes("1 tool"));
 
-    assert.ok(thoughtRow > 0);
-    // Directly below UserMessageComponent (its last row carries bg color, not an uncolored blank row).
-    assert.ok(/\x1b\[(?:4[0-9]|10[0-9]|48;)/.test(rendered[thoughtRow - 1]), "thought sits flush beneath user gray box");
-    // Exactly one blank row between thought and first tool bar.
-    assert.equal(plain[firstToolsRow - 1].trim(), "");
-    assert.ok(plain[firstToolsRow - 2].includes("● Thought"));
+    assert.ok(firstToolsRow > 0);
+    // Adopted leading thought lives inside RunGroup; RunGroup sits flush beneath user gray box.
+    assert.ok(/\x1b\[(?:4[0-9]|10[0-9]|48;)/.test(rendered[firstToolsRow - 1]), "tool bar with adopted leading thought sits flush beneath user gray box");
     // Exactly one blank row between first tool bar and prose.
     assert.equal(plain[proseRow - 1].trim(), "");
     // Exactly one blank row between prose and second tool bar.
     assert.equal(plain[secondToolsRow - 1].trim(), "");
     assert.ok(plain[secondToolsRow - 2].includes("Summary text."));
+
+    // Standalone thought directly below user gray box (no following tool) -> flush below gray box, 1 blank row before prose.
+    const userMsgStandalone = new Pi.UserMessageComponent("think only", undefined, 2);
+    grouping.beforeMessage({ role: "user", timestamp: 1_500 });
+    chat.addChild(userMsgStandalone);
+    const standaloneThought = new Pi.AssistantMessageComponent(assistantMsg([thoughtBlock("solo")], "stop"), true, undefined, undefined, 2);
+    chat.addChild(standaloneThought);
+    const soloProse = new Pi.AssistantMessageComponent(assistantMsg([textBlock("Solo reply.")], "stop"), true, undefined, undefined, 2);
+    chat.addChild(soloProse);
+
+    const renderedSolo = chat.render(80);
+    const plainSolo = renderedSolo.map(stripTerminalSequences);
+    const soloThoughtRow = plainSolo.findIndex((line) => line.includes("● Thought"));
+    const soloProseRow = plainSolo.findIndex((line) => line.includes("Solo reply."));
+    assert.ok(soloThoughtRow > 0);
+    assert.ok(/\x1b\[(?:4[0-9]|10[0-9]|48;)/.test(renderedSolo[soloThoughtRow - 1]), "standalone thought sits flush beneath user gray box");
+    assert.equal(plainSolo[soloProseRow - 1].trim(), "");
+    assert.ok(plainSolo[soloProseRow - 2].includes("● Thought"));
 
     // Empty toolCall-only AssistantMessageComponent between gray box and tool bar must still sit tight.
     const userMsg2 = new Pi.UserMessageComponent("OK", undefined, 2);

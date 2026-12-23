@@ -37,7 +37,7 @@ function screenFixture(component: Container) {
   const screen = native as any; // reflect actual same-version host private seams; no stub dispatch
   screen.requestRender = () => {};
   native.setLayoutRoot(scroll); screen.altScreenActive = true; screen.stopped = false;
-  const paint = () => screen.doRender();
+  const paint = () => { screen.contentChanged = true; screen.doRender(); };
   const bounds = (target: object): any => {
     const seen = new Set();
     const visit = (box: any): any => {
@@ -130,7 +130,7 @@ test("actual native grouped thought/commentary press-release keeps independent s
     f.gesture(point(base, row.start)); assert.equal(note.expanded, true);
     row = group.childRows.find((r) => r.child === note)!;
     const thought = note.thoughtLayout(row.width)[0];
-    f.gesture(point(f.bounds(group), row.start + thought.start));
+    f.gesture(visiblePoint(f.bounds(group), row.start + thought.start, 2 + thought.x)!);
     assert.equal(a.owner.expanded, true); assert.equal(note.expanded, true);
     row = group.childRows.find((r) => r.child === note)!;
     f.gesture(point(f.bounds(group), row.start + row.height - 1));

@@ -248,6 +248,9 @@ export class RunGroup extends Container {
     }
     return counts;
   }
+  get hasRunningTools(): boolean {
+    return this.entries.some((child) => child.kind === "tool" && !child.settled && !child.stopped);
+  }
   get childRows(): readonly ChildRows[] { return this.layout; }
   private renderChild(child: RunChild, width: number): readonly string[] {
     if (child.kind === "row" && this.noticeLayout?.provisionalStatuses.has(child.component)) {
@@ -407,7 +410,7 @@ export class RunGroup extends Container {
     this.errorHits = headerBlock.errorHits;
     for (let row = 0; row < lines.length; row++) this.parentMouseRows.add(row);
     if (this.expanded) {
-      let previousKind: RunChild["kind"] | undefined;
+      let previousCompact: boolean | undefined;
       let lastWasBoxed = false;
       const visibleEntries = this.errorFilter
         ? this.entries.filter((child) => child instanceof ToolRunChild && child.failed)
@@ -429,11 +432,12 @@ export class RunGroup extends Container {
         const childBar = boxed ? (line: string) => bar(closeBg(line)) : bar;
         const childLines = this.linesFor(child, innerWidth, t, w, childBar);
         if (!childLines.length) continue;
-        if (previousKind ? (previousKind !== "tool" || child.kind !== "tool") : boxed) lines.push(bar(""));
+        const compact = child.kind === "tool" || (child instanceof CommentaryRunChild && child.kind === "row" && child.thoughtLines.length > 0);
+        if (previousCompact !== undefined ? (!previousCompact || !compact) : boxed) lines.push(bar(""));
         this.layout.push({ child, start: lines.length, height: childLines.length, width: innerWidth });
         // Child renderers own wrapping/background; linesFor reuses only settled frames.
         lines.push(...childLines);
-        previousKind = child.kind;
+        previousCompact = compact;
         lastWasBoxed = boxed;
       }
       if (lastWasBoxed) lines.push(bar(""));

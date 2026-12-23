@@ -26,7 +26,7 @@ const { InteractiveMode } = await import(new URL("./modes/interactive/interactiv
 const { CustomEntryComponent } = await import(new URL("./modes/interactive/components/custom-entry.js", sdkBase).href);
 const baseUiFactory = InteractiveMode.prototype.createExtensionUIContext;
 Pi.initTheme("dark");
-const READY = "pi-agy-native:ui-ready:v1", DISCOVER = "pi-agy-native:ui-discover:v1", LEGACY = "pi-visor:external-tool";
+const READY = "pi-agy-native:ui-ready:v2", DISCOVER = "pi-agy-native:ui-discover:v2", LEGACY = "pi-visor:external-tool";
 type Owner = "native" | "visor";
 type Any = any; // Narrowly confined to the simulated private-host/ACP boundary.
 type Behavior = (listener: Any) => Promise<Any>;
@@ -189,7 +189,7 @@ async function harness() {
       nativeLoaded = true;
       await emit("session_start", { reason: "startup" }, "native");
       await commands.get("agy").handler("on", nativeCtx);
-      busEmit("probe", DISCOVER, { apiVersion: 1, accept() {} });
+      busEmit("probe", DISCOVER, { apiVersion: 2, accept() {} });
     },
     async loadVisor() {
       visorEntry(endpoint("visor")); visorLoaded = true;
@@ -214,7 +214,7 @@ async function harness() {
     },
     setBranch(next: Any[], key = sessionKey) { branch = next; sessionKey = key; },
     append(entry: Any) { branch.push(entry); mode.addCustomEntryToChat(entry); },
-    discover() { busEmit("probe", DISCOVER, { apiVersion: 1, accept() {} }); return nativeApi!; },
+    discover() { busEmit("probe", DISCOVER, { apiVersion: 2, accept() {} }); return nativeApi!; },
     async run(script: Behavior = async (next) => { turn(next); finishTool(next); return completion; }, options: { forward?: boolean; allowError?: boolean } = {}) {
       behavior.push(script);
       const selectedModel = { id: "gemini-4-argon", provider: PROVIDER_ID, api: "agy-native" };
@@ -235,7 +235,8 @@ async function harness() {
           }
         }
       }
-      assert.ok(events.some((event) => event.type === "done" || (options.allowError && event.type === "error")), `provider did not finish: ${events.map((event) => event.type)}`);
+      const err = events.find((event) => event.type === "error")?.error?.errorMessage;
+      assert.ok(events.some((event) => event.type === "done" || (options.allowError && event.type === "error")), `provider did not finish: ${events.map((event) => event.type)}${err ? ` (${err})` : ""}`);
       return events;
     },
     bases() {
@@ -264,7 +265,7 @@ for (const order of [["native", "visor"], ["visor", "native"]] as const) {
       assert.equal(h.controller.frames[0].group.counts.tools, 1);
       assert.equal(h.bases().length, 0);
       assert.equal(h.branch.filter((entry) => entry.customType === TOOLS_ENTRY).length, 1);
-      assert.match(h.text(), /Run 1 · Completed/);
+      assert.match(h.text(), /[▸▾] ● 1 tool/);
     } finally { await h.cleanup(); }
   });
 }
@@ -273,7 +274,7 @@ test("joint shared fixtures: actual producer API decodes all six fixture histori
   const h = await harness();
   try {
     await h.loadNative(); await h.loadVisor();
-    const dir = new URL("../../pi-agy-native/tests/fixtures/ui-api-v1/", import.meta.url);
+    const dir = new URL("../../pi-agy-native/tests/fixtures/ui-api-v2/", import.meta.url);
     const files = (await readdir(dir)).filter((file) => file.endsWith(".json"));
     assert.equal(files.length, 6);
     for (const file of files) {
@@ -309,7 +310,7 @@ for (const owner of ["native", "visor"] as const) {
       assert.ok(h.connections.at(-1)!.claims.includes(true));
       assert.equal(h.controller.frames.length, 1);
       assert.equal(h.controller.frames[0].group.counts.tools, 1);
-      assert.match(h.text(), /Completed/);
+      assert.match(h.text(), /[▸▾] ● 1 tool/);
     } finally { await h.cleanup(); }
   });
 }
@@ -367,7 +368,7 @@ test("joint §5.2 Working sole writer and A/B competition: non-holder close or c
     assert.equal(a.claim(), true);
     assert.equal(h.working.length, 0, "Native writes neither phase labels nor clears while Visor A owns Working");
     assert.equal(h.legacy.length, 0, "Native legacy broadcast pauses throughout the claim");
-    assert.ok(h.visorWorking.includes("Waiting"), "real Visor status sink is active");
+    assert.ok(h.visorWorking.some((value) => typeof value === "string" && value.startsWith("Waiting")), "real Visor status sink is active");
     assert.equal(h.widgets.length, 0, "Visor installs no auxiliary status widget");
     await h.unload("visor");
     assert.ok(h.working.length > 0, "releasing A immediately restores Native's base Working");
@@ -382,7 +383,7 @@ for (const failure of ["connect", "claim", "mount"] as const) {
     const h = await harness();
     try {
       await h.loadNative();
-      const fixture = JSON.parse(await readFile(new URL("../../pi-agy-native/tests/fixtures/ui-api-v1/success.json", import.meta.url), "utf8"));
+      const fixture = JSON.parse(await readFile(new URL("../../pi-agy-native/tests/fixtures/ui-api-v2/success.json", import.meta.url), "utf8"));
       h.user(fixture.history[0].data.ui.request.boundaryEntryId);
       h.append({ ...fixture.history[0], type: "custom" });
       assert.equal(h.bases().length, 1);
@@ -520,10 +521,10 @@ test("joint §5.2 unknown-version/malformed history stays Native-rendered with o
   const h = await harness();
   try {
     await h.loadNative();
-    const legacyFixture = JSON.parse(await readFile(new URL("../../pi-agy-native/tests/fixtures/ui-api-v1/legacy-history.json", import.meta.url), "utf8"));
+    const legacyFixture = JSON.parse(await readFile(new URL("../../pi-agy-native/tests/fixtures/ui-api-v2/legacy-history.json", import.meta.url), "utf8"));
     const legacyData = legacyFixture.history[0].data;
-    const unknown = { type: "custom", id: "entry-synth-future", customType: TOOLS_ENTRY, data: { ...legacyData, ui: { apiVersion: 2, request: {} } } };
-    const malformed = { type: "custom", id: "entry-synth-malformed", customType: TOOLS_ENTRY, data: { ...legacyData, ui: { apiVersion: 1, request: {} } } };
+    const unknown = { type: "custom", id: "entry-synth-future", customType: TOOLS_ENTRY, data: { ...legacyData, ui: { apiVersion: 3, request: {} } } };
+    const malformed = { type: "custom", id: "entry-synth-malformed", customType: TOOLS_ENTRY, data: { ...legacyData, ui: { apiVersion: 2, request: {} } } };
     h.append(unknown); h.append(malformed);
     assert.deepEqual(h.api.decodeHistory(unknown), { kind: "unsupported", reason: "version" });
     assert.deepEqual(h.api.decodeHistory(malformed), { kind: "unsupported", reason: "malformed" });
@@ -568,7 +569,7 @@ for (const rounds of [1, 2]) test(`H02 AGY: ${rounds} persisted rounds keep thei
     assert.equal(host.controller.current, undefined);
     const groups = host.controller.frames.map((frame) => frame.group);
     assert.equal(groups.length, rounds);
-    const positions = host.chat.children;
+    const positions = host.chat.children.filter((child: Any) => child.constructor.name !== "Spacer");
     for (let i = 0; i < rounds; i++) {
       const n = i + 1;
       const at = positions.indexOf(groups[i]);
@@ -584,7 +585,7 @@ for (const rounds of [1, 2]) test(`H02 AGY: ${rounds} persisted rounds keep thei
       for (const suffix of ["first", "second"]) assert.equal((text.match(new RegExp(`H02 output ${n} ${suffix}`, "g")) ?? []).length, 1);
       assert.doesNotMatch(text, new RegExp(`H02 (?:output ${n === 1 ? 2 : 1}|answer)`));
     }
-    assert.equal((host.text().match(/Completed · \ds/g) ?? []).length, rounds);
+    assert.equal((host.text().match(/Completed · \d+(?:ms|s)/g) ?? []).length, rounds);
   };
   try {
     await h.loadNative(); await h.loadVisor();
@@ -636,29 +637,30 @@ test("H02 AGY: mixed Pi history, legacy and untrusted boundary; claim and second
     };
     const chat = h.chat;
     const assertFallback = (indices: number[]) => {
+      const items = chat.children.filter((child: Any) => child.constructor.name !== "Spacer");
       assert.deepEqual(h.bases().map((base) => base.entry.id), indices.map((i) => records[i].id));
       for (const i of indices) {
         const base = h.bases().find((component) => component.entry.id === records[i].id)!;
-        const at = chat.children.indexOf(base);
-        assert.match(chat.children[at - 1].render(100).map(stripTerminalSequences).join("\n"), new RegExp(`H02 user ${i + 1}`));
-        assert.match(chat.children[at + 1].render(100).map(stripTerminalSequences).join("\n"), new RegExp(`H02 answer ${i + 1}`));
+        const at = items.indexOf(base);
+        assert.match(items[at - 1].render(100).map(stripTerminalSequences).join("\n"), new RegExp(`H02 user ${i + 1}`));
+        assert.match(items[at + 1].render(100).map(stripTerminalSequences).join("\n"), new RegExp(`H02 answer ${i + 1}`));
         base.setExpanded(true);
         assert.match(base.render(100).map(stripTerminalSequences).join("\n"), new RegExp(`H02 output ${i + 1} first`));
       }
       assert.match(h.text(), /H02 ordinary answer/);
       const pi = h.controller.frames.find(({ group }) => group.entries.some(({ component }) => (component as Any).toolCallId === "h02-pi-tool"))!;
-      const at = chat.children.indexOf(pi.group);
-      assert.match(chat.children[at - 1].render(100).map(stripTerminalSequences).join("\n"), /H02 ordinary user/);
-      assert.match(chat.children[at + 1].render(100).map(stripTerminalSequences).join("\n"), /H02 ordinary answer/);
+      const at = items.indexOf(pi.group);
+      assert.match(items[at - 1].render(100).map(stripTerminalSequences).join("\n"), /H02 ordinary user/);
+      assert.match(items[at + 1].render(100).map(stripTerminalSequences).join("\n"), /H02 ordinary answer/);
     };
     const checkNumbers = (...numbers: number[]) => {
       const groups = h.chat.children.filter((child: Any) => child.__visorRunGroup) as Any[];
       assert.equal(groups.length, numbers.length);
-      for (const [i, group] of groups.entries()) {
+      for (const group of groups) {
         group.setLayerExpanded(true);
         const lines = group.render(100).map(stripTerminalSequences);
-        assert.match(lines[0], new RegExp(`Run ${numbers[i]}\\b`));
-        assert.match(lines.at(-1), new RegExp(`Collapse · Run ${numbers[i]}\\b`));
+        assert.match(lines[0], /▾ ● \d+ tools?/);
+        assert.match(lines.at(-1), /▴ Collapse/);
       }
     };
     rebuildH02(h); assertFallback([2]); checkNumbers(1, 2, 3);
@@ -712,9 +714,9 @@ test("H02 AGY: custom-message boundary, same-request dedup and release use the e
     groups[0].setExpanded(true);
     assert.match(groups[0].render(100).map(stripTerminalSequences).join("\n"), /H02 enriched duplicate result/);
     const text = h.text();
-    assert.ok(text.indexOf("Run 1 ·") < text.indexOf("H02 answer 1"));
-    assert.ok(text.indexOf("H02 answer 1") < text.indexOf("Run 2 ·"));
-    assert.ok(text.indexOf("Run 2 ·") < text.indexOf("H02 answer 2"));
+    assert.ok(text.indexOf("● 2 tools") < text.indexOf("H02 answer 1"));
+    assert.ok(text.indexOf("H02 answer 1") < text.lastIndexOf("● 2 tools"));
+    assert.ok(text.lastIndexOf("● 2 tools") < text.indexOf("H02 answer 2"));
     await h.unload("visor", "exit");
     assert.deepEqual(h.bases().map((base) => base.entry.id), [first.id, duplicate.id, second.id]);
     const children = h.chat.children;
@@ -796,7 +798,7 @@ test("turn clock: Pi user row is visible while Waiting and stays fixed through t
     await h.loadVisor(); await h.dispatch("agent_start");
     assert.deepEqual(clockRows(h.text()), [], "nothing to decorate before chat mount");
     h.user("turn-clock-pi", at);
-    assert.equal(h.workingText(), "Waiting");
+    assert.equal(h.workingText(), "Waiting · 0s");
     assert.deepEqual(userClockRows(h), [[formatTime(at)]]);
     const thinking = p0Message([{ type: "thinking", thinking: "Clock Pi first thought" }]);
     await h.dispatch("message_start", { message: thinking });
@@ -822,7 +824,7 @@ test("turn clock: Pi user row is visible while Waiting and stays fixed through t
     assert.deepEqual(clockRows(h.text()), [formatTime(at)], "assistant time never fills an unknown user time");
     assert.equal(h.controller.frames.length, 1);
     h.user("turn-clock-pi-cancel", at); await h.dispatch("agent_start");
-    assert.equal(h.workingText(), "Waiting");
+    assert.equal(h.workingText(), "Waiting · 0s");
     assert.deepEqual(userClockRows(h), [[formatTime(at)], [], [formatTime(at)]]);
     await h.dispatch("agent_settled", { outcome: "cancelled" });
     assert.deepEqual(clockRows(h.text()), [formatTime(at), formatTime(at)]);
@@ -852,13 +854,13 @@ test("turn clock: AGY first-frame placement survives tools, mixed history, disk 
     assert.deepEqual(clockRows(text), [formatTime(agyToolAt), formatTime(agyTextAt), formatTime(piAt), formatTime(piToolAt)]);
     assert.deepEqual(userClockRows(host), [[formatTime(agyToolAt)], [formatTime(agyTextAt)], [formatTime(piAt)], [], [formatTime(piToolAt)]]);
     assert.doesNotMatch(text.slice(text.indexOf("Clock ordinary restored text"), text.indexOf("Pi with tool")), /Completed|\d+s/);
-    assert.match(text, /Run 1[\s\S]*Run 2[\s\S]*Run 3/);
+    assert.match(text, /● 1 tool[\s\S]*● 1 tool[\s\S]*● 1 tool/);
     assert.equal(host.controller.frames.length, 3, "two AGY requests share one user clock, Pi owns a separate Run");
     assert.deepEqual(clockRows(host.controller.frames[1].group.render(120).map(stripTerminalSequences).join("\n")), []);
   };
   try {
     await h.loadNative(); await h.loadVisor(); h.user("turn-clock-agy-tool", agyToolAt); await h.dispatch("agent_start");
-    assert.equal(h.workingText(), "Waiting");
+    assert.equal(h.workingText(), "Waiting · 0s");
     assert.deepEqual(userClockRows(h), [[formatTime(agyToolAt)]]);
     await h.run(async (listener) => {
       listener.onUpdate({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Synthetic clock thought" } });
@@ -869,7 +871,7 @@ test("turn clock: AGY first-frame placement survives tools, mixed history, disk 
       assert.deepEqual(clockRows(h.text()), [formatTime(agyToolAt)]);
       turn(listener, "turn-clock-late-agy"); await flushHost();
       assert.deepEqual(clockRows(h.text()), [formatTime(agyToolAt)]);
-      assert.match(h.text(), /Run 1/);
+      assert.match(h.text(), /● 1 tool/);
       assert.deepEqual(userClockRows(h), [[formatTime(agyToolAt)]]);
       finishTool(listener, "turn-clock-late-agy"); agyText(listener, "Clock AGY final body"); return completion;
     }, { forward: true });
@@ -881,7 +883,7 @@ test("turn clock: AGY first-frame placement survives tools, mixed history, disk 
     assert.deepEqual(clockRows(h.text()), [formatTime(agyToolAt), formatTime(agyTextAt)]);
     // Host cancels while still waiting, before invoking the provider for the next turn.
     h.user("clock-agy-cancel", agyTextAt); await h.dispatch("agent_start");
-    assert.equal(h.workingText(), "Waiting");
+    assert.equal(h.workingText(), "Waiting · 0s");
     assert.deepEqual(userClockRows(h), [[formatTime(agyToolAt)], [formatTime(agyTextAt)], [formatTime(agyTextAt)]]);
     await h.dispatch("agent_settled", { outcome: "cancelled" });
     assert.deepEqual(clockRows(h.text()), [formatTime(agyToolAt), formatTime(agyTextAt), formatTime(agyTextAt)]);
@@ -938,33 +940,33 @@ test("P0 joint: idle Native claim does not block ordinary Pi Waiting → first r
     const claimed = h.connections.at(-1)!.connection!;
     await h.selectPi();
     await h.dispatch("agent_start");
-    assert.equal(h.workingText(), "Waiting");
+    assert.equal(h.workingText(), "Waiting · 0s");
     const message = p0Message();
     await h.dispatch("message_start", { message });
     await h.dispatch("message_update", { message, assistantMessageEvent: { type: "text_delta", delta: "" } });
     t.mock.timers.tick(4_000);
-    assert.equal(h.workingText(), "Waiting");
+    assert.equal(h.workingText(), "Waiting · 4s");
     assert.doesNotMatch(h.text(), /Completed/);
     message.content = [{ type: "thinking", thinking: "synthetic reasoning" }];
     await h.dispatch("message_update", { message, assistantMessageEvent: { type: "thinking_delta", delta: "synthetic reasoning", contentIndex: 0 } });
-    assert.match(h.workingText(), /^Working · 0s$/);
+    assert.match(h.workingText(), /^Working · 4s$/);
     t.mock.timers.tick(12_000);
-    assert.match(h.workingText(), /^Working · 12s$/);
+    assert.match(h.workingText(), /^Working · 16s$/);
     message.content = [{ type: "text", text: "synthetic final answer" }];
     await h.dispatch("message_update", { message, assistantMessageEvent: { type: "text_delta", delta: "synthetic final answer" } });
     assert.doesNotMatch(h.text(), /Completed/);
     message.stopReason = "stop";
     await h.dispatch("message_end", { message });
-    assert.match(h.workingText(), /Working · 12s/);
+    assert.match(h.workingText(), /Working · 16s/);
     assert.doesNotMatch(h.text(), /Completed/);
     await h.dispatch("agent_before_settle", { outcome: "completed", continue: false });
     await h.dispatch("agent_settled", { aborted: false });
     assert.equal(h.workingText(), "");
-    assert.equal((h.text().match(/Completed · 12s/g) ?? []).length, 1);
-    assert.ok(h.text().indexOf("Completed · 12s") > h.text().indexOf("synthetic final answer"));
+    assert.equal((h.text().match(/Completed · 16s/g) ?? []).length, 1);
+    assert.ok(h.text().indexOf("Completed · 16s") > h.text().indexOf("synthetic final answer"));
     t.mock.timers.tick(20_000);
     await h.dispatch("agent_settled", { aborted: false });
-    assert.equal((h.text().match(/Completed · 12s/g) ?? []).length, 1);
+    assert.equal((h.text().match(/Completed · 16s/g) ?? []).length, 1);
     assert.equal(h.workingText(), "");
     assert.equal(claimed.claim(), true, "Pi activity never relinquishes Native presentation claim");
   } finally { await h.cleanup(); }
@@ -975,10 +977,10 @@ test("P0 joint: actual AGY request retains one writer, tool silence keeps total 
   const h = await harness();
   try {
     await h.loadNative(); await h.loadVisor(); h.user(); await h.dispatch("agent_start");
-    assert.equal(h.workingText(), "Waiting");
+    assert.equal(h.workingText(), "Waiting · 0s");
     h.working.length = 0;
     await h.run(async (listener) => {
-      assert.equal(h.workingText(), "Waiting", "connecting/thinking phase metadata is not actual model response");
+      assert.equal(h.workingText(), "Waiting · 0s", "connecting/thinking phase metadata is not actual model response");
       turn(listener);
       t.mock.timers.tick(18_000);
       assert.match(h.workingText(), /Working · 18s/);
@@ -1030,8 +1032,9 @@ for (const label of ["Reflecting…", ""]) test(`H01-B AGY: one native Thought s
       return completion;
     }, { forward: true });
     await h.dispatch("agent_settled");
+    assert.equal(h.controller.frames.length, 3);
     const group = h.controller.frames[0].group;
-    assert.equal(group.counts.notes, 3);
+    assert.equal(group.counts.notes, 0);
     group.setLayerExpanded(true);
     sample("Thought", 21);
     owner.invalidate(); sample("Thought", 21);
@@ -1044,8 +1047,8 @@ for (const label of ["Reflecting…", ""]) test(`H01-B AGY: one native Thought s
       for (const piece of [...segments, ...notes, "Synthetic final outside Thought", "Completed ·"]) {
         assert.equal(text.split(piece).length - 1, 1, `${piece} is visible once`);
       }
+      assert.ok(notes.every((note, i) => i === 0 || text.indexOf(notes[i - 1]) < text.indexOf(note)));
       const runText = group.render(120).map(stripTerminalSequences).join("\n");
-      assert.ok(notes.every((note, i) => i === 0 || runText.indexOf(notes[i - 1]) < runText.indexOf(note)));
       assert.doesNotMatch(runText, /Synthetic final outside Thought|Completed · \ds/);
     }
     lines()[0].setExpanded(false); sample("Thought", 21);
@@ -1056,7 +1059,7 @@ for (const label of ["Reflecting…", ""]) test(`H01-B AGY: one native Thought s
   } finally { await h.cleanup(); }
 });
 
-for (const endFirst of [false, true]) test(`joint AGY: real unbroken assistant stream projects completed Commentary (${endFirst ? "text_end first" : "tool snapshot first"})`, async () => {
+for (const endFirst of [false, true]) test(`joint AGY: real unbroken assistant stream keeps Commentary outside segmented Runs (${endFirst ? "text_end first" : "tool snapshot first"})`, async () => {
   const h = await harness();
   try {
     await h.loadNative(); await h.loadVisor(); h.user(); await h.dispatch("agent_start");
@@ -1067,27 +1070,27 @@ for (const endFirst of [false, true]) test(`joint AGY: real unbroken assistant s
       const group = h.controller.frames[0].group;
       assert.equal(group.expanded, false);
       if (endFirst) {
-        // An update to the already known tool closes Native's text block, but cannot confirm it or reopen the Run.
         finishTool(listener, "prose-first", "enriched old result"); await flushHost();
         assert.equal(group.expanded, false);
         assert.equal(group.counts.notes, 0);
       }
       turn(listener, "prose-second");
-      if (!endFirst) assert.equal(group.counts.notes, 0, "tool snapshot arrived before the host consumed text_end");
       await flushHost();
       assert.equal(h.mode.streamingComponent, owner);
       assert.ok(h.chat.children.includes(owner), "streaming assistant remains in the original transcript slot");
-      assert.equal(group.expanded, true);
-      assert.equal(group.counts.notes, 1);
+      assert.equal(h.controller.frames.length, 2);
+      const secondGroup = h.controller.frames[1].group;
+      assert.equal(group.expanded, false);
+      assert.equal(secondGroup.expanded, true);
+      assert.equal(group.counts.notes, 0);
+      assert.equal(secondGroup.counts.notes, 0);
       const text = h.text();
-      assert.match(text, /Commentary Synthetic intermediate prose/);
       assert.equal((text.match(/Synthetic intermediate prose/g) ?? []).length, 1);
-      assert.deepEqual(group.entries.map((entry) => entry.kind), ["tool", "note", "tool"]);
       owner.invalidate();
-      assert.equal((h.text().match(/Synthetic intermediate prose/g) ?? []).length, 1, "native redraw does not duplicate the projection");
+      assert.equal((h.text().match(/Synthetic intermediate prose/g) ?? []).length, 1, "native redraw does not duplicate prose");
       finishTool(listener, "prose-second");
       agyText(listener, "Synthetic final prose"); await flushHost();
-      assert.equal(group.expanded, false);
+      assert.equal(secondGroup.expanded, false);
       assert.match(h.text(), /Synthetic final prose/);
       return completion;
     }, { forward: true });
@@ -1099,39 +1102,39 @@ for (const endFirst of [false, true]) test(`joint AGY: real unbroken assistant s
     const group = h.controller.frames[0].group;
     assert.equal(group.expanded, false);
     group.setLayerExpanded(true);
-    assert.equal(group.counts.notes, 1);
+    assert.equal(group.counts.notes, 0);
     assert.doesNotMatch(group.render(100).join("\n"), /Synthetic final prose/);
     assert.equal((h.text().match(/Synthetic intermediate prose/g) ?? []).length, 1);
     await h.unload("visor");
-    assert.doesNotMatch(h.text(), /Commentary Synthetic intermediate prose/);
-    assert.equal((h.text().match(/Synthetic intermediate prose/g) ?? []).length, 1, "release restores the original native text block");
+    assert.equal((h.text().match(/Synthetic intermediate prose/g) ?? []).length, 1, "release retains the original native text block");
   } finally { await h.cleanup(); }
 });
 
-for (const drainStart of [true, false]) test(`joint AGY burst: writing epoch precedes tool while host text is queued (flush before burst=${drainStart})`, async () => {
+for (const drainStart of [true, false]) test(`joint AGY burst: writing epoch splits segmented Run while host text is queued (flush before burst=${drainStart})`, async () => {
   const h = await harness();
   try {
     await h.loadNative(); await h.loadVisor(); h.user(); await h.dispatch("agent_start");
     const result = await h.run(async (listener) => {
       turn(listener, "burst-first"); finishTool(listener, "burst-first");
       if (drainStart) await flushHost();
-      const group = h.controller.frames[0].group;
+      const firstGroup = h.controller.frames[0].group;
       agyText(listener, "Synthetic burst intermediate");
       turn(listener, "burst-second"); // No host flush between these producer events.
-      assert.equal(group.counts.notes, 0);
+      assert.equal(firstGroup.counts.notes, 0);
       await flushHost();
-      assert.equal(group.expanded, true, "late consumption of earlier prose cannot fold the newly opened Run");
-      assert.deepEqual(group.entries.map((entry) => entry.kind), ["tool", "note", "tool"]);
+      assert.equal(h.controller.frames.length, 2);
+      const secondGroup = h.controller.frames[1].group;
+      assert.equal(secondGroup.expanded, true, "late consumption of earlier prose cannot fold the newly opened Run");
       assert.equal((h.text().match(/Synthetic burst intermediate/g) ?? []).length, 1);
       finishTool(listener, "burst-second");
       turn(listener, "burst-third");
       agyText(listener, "Synthetic burst final"); // Reverse producer order, also without flushing.
       finishTool(listener, "burst-third");
       await flushHost();
-      assert.equal(group.expanded, false, "new text after the last call must fold the Run");
-      assert.equal(group.counts.notes, 1);
+      assert.equal(secondGroup.expanded, false, "new text after the last call must fold the Run");
+      assert.equal(secondGroup.counts.notes, 0);
       assert.match(h.text(), /Synthetic burst final/);
-      assert.doesNotMatch(group.render(100).join("\n"), /Synthetic burst final/);
+      assert.doesNotMatch(secondGroup.render(100).join("\n"), /Synthetic burst final/);
       return completion;
     }, { forward: true });
     const final = result.find((e) => e.type === "done");
@@ -1170,7 +1173,7 @@ test("joint AGY: a known request's first late tool stays readable with its origi
   } finally { await h.cleanup(); }
 });
 
-test("joint AGY: manual parent close survives thinking and a burst tool, while a body-only close reopens", async () => {
+test("joint AGY: manual parent close survives thinking and same-segment tool, while new segments open independently", async () => {
   const h = await harness();
   try {
     await h.loadNative(); await h.loadVisor(); h.user(); await h.dispatch("agent_start");
@@ -1182,25 +1185,23 @@ test("joint AGY: manual parent close survives thinking and a burst tool, while a
       await h.visor("close");
       listener.onUpdate({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Synthetic next thinking" } });
       await flushHost(); assert.equal(group.expanded, false);
-      agyText(listener, "Synthetic locked Commentary");
-      turn(listener, "manual-second"); // No host flush between ACP text and tool.
+      turn(listener, "manual-same-seg");
       await flushHost();
       assert.equal(group.expanded, false);
-      assert.deepEqual(group.entries.map((entry) => entry.kind), ["tool", "note", "tool"]);
-      finishTool(listener, "manual-second"); assert.equal(group.expanded, false);
+      finishTool(listener, "manual-same-seg"); assert.equal(group.expanded, false);
       await h.visor("toggle");
       assert.equal(group.expanded, true);
-      assert.equal((h.text().match(/Synthetic locked Commentary/g) ?? []).length, 1);
       agyText(listener, "Synthetic auto-closed Commentary"); await flushHost();
       assert.equal(group.expanded, false, "a new visible segment still folds immediately");
       turn(listener, "manual-third"); await flushHost();
-      assert.equal(group.expanded, true, "an explicitly reopened Run can auto-open after a later body");
-      assert.equal(group.counts.notes, 2);
+      assert.equal(h.controller.frames.length, 2);
+      const group2 = h.controller.frames[1].group;
+      assert.equal(group2.expanded, true, "a new segment Run opens cleanly after Commentary");
       assert.equal((h.text().match(/Synthetic auto-closed Commentary/g) ?? []).length, 1);
       finishTool(listener, "manual-third");
-      agyText(listener, "Synthetic final"); await flushHost(); assert.equal(group.expanded, false);
+      agyText(listener, "Synthetic final"); await flushHost(); assert.equal(group2.expanded, false);
       await h.visor("open");
-      agyText(listener, " unchanged by a later delta"); await flushHost(); assert.equal(group.expanded, true);
+      agyText(listener, " unchanged by a later delta"); await flushHost(); assert.equal(group2.expanded, true);
       return completion;
     }, { forward: true });
     await h.dispatch("agent_settled");
@@ -1254,7 +1255,7 @@ function useNativeToolEvents(h: Awaited<ReturnType<typeof harness>>, edit?: Retu
   const original = h.mode.handleEvent;
   Object.assign(h.mode, {
     isInitialized: true, footer: { invalidate() {} }, programStatus: { handleEvent() {} }, session: { retryAttempt: 0 },
-    settingsManager: { getShowImages: () => false, getImageWidthCells: () => 80, getShowCacheMissNotices: () => false },
+    settingsManager: { getShowImages: () => false, getImageWidthCells: () => 80, getShowCacheMissNotices: () => false, getNotices: () => ({}) },
     getMarkdownThemeWithSettings: () => undefined, getMarkdownTransformers: () => undefined,
     getRegisteredToolDefinition: (name: string) => name === "edit" ? edit : undefined,
     maybeSuggestBugReport() {}, maybeShowThinkingDropNotice() {}, maybeShowCacheMissNotice() {},
@@ -1373,7 +1374,7 @@ test("live Pi tools: delayed registration uses the original observation, not the
   } finally { await h.cleanup(); }
 });
 
-test("joint AGY: native body folds with a tool pending, old updates stay closed, and only a fresh public call reopens", async () => {
+test("joint AGY: native body folds with a tool pending, old updates stay closed, and a fresh call opens a new segment", async () => {
   const h = await harness();
   try {
     await h.loadNative(); await h.loadVisor(); h.user(); await h.dispatch("agent_start");
@@ -1385,21 +1386,19 @@ test("joint AGY: native body folds with a tool pending, old updates stay closed,
       await h.dispatch("message_start", { message: body });
       body.content[0].text = "AGY intermediate prose";
       await h.dispatch("message_update", { message: body, assistantMessageEvent: { type: "text_delta", contentIndex: 0 } });
-      assert.equal(frame.group.expanded, false);
+      assert.equal(frame.group.expanded, true, "keeps group open while in-flight tool is still running");
       assert.equal(frame.paused, false);
       finishTool(listener, "fold-old-agy");
-      assert.equal(frame.group.expanded, false);
+      assert.equal(frame.group.expanded, false, "auto-collapses once the pending tool finishes");
       await h.dispatch("message_end", { message: body });
       assert.match(h.text(), /AGY intermediate prose/);
       turn(listener, "fold-new-agy");
-      assert.equal(h.controller.frames.length, 1);
-      assert.equal(frame.group.expanded, true);
-      assert.equal(frame.group.counts.notes, 1);
-      assert.match(h.text(), /Commentary AGY intermediate prose/);
-      frame.group.setLayerExpanded(false);
+      assert.equal(frame.group.counts.notes, 0);
+      const latest = h.controller.frames.at(-1)!;
+      assert.equal(latest.group.expanded, true);
+      latest.group.setLayerExpanded(false);
       finishTool(listener, "fold-new-agy");
-      assert.equal(frame.group.expanded, false);
-      assert.equal(frame.group.counts.notes, 1);
+      assert.equal(latest.group.expanded, false);
       return completion;
     });
     await h.dispatch("agent_settled");
@@ -1437,7 +1436,7 @@ test("P0 joint: ordinary Pi toolUse, silent tool, stream and final body keep one
     assert.equal(JSON.stringify(answer), original); assert.equal(JSON.stringify(h.branch.filter((e) => e.customType !== "pi-visor:turn-footer")), persisted);
     assert.equal(h.branch.filter((e) => e.customType === "pi-visor:turn-footer").length, 1);
     h.user(); await h.dispatch("agent_start");
-    assert.equal(h.workingText(), "Waiting"); assert.match(h.text(), /Completed · 12s/, "previous footer is permanent");
+    assert.equal(h.workingText(), "Waiting · 0s"); assert.match(h.text(), /Completed · 12s/, "previous footer is permanent");
   } finally { await h.cleanup(); }
 });
 
@@ -1473,7 +1472,7 @@ for (const agy of [false, true]) test(`stage one response timeline: ${agy ? "AGY
         tick(4_000);
         listener.onUpdate({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: " " } });
         // Native publishes its public phase synchronously; the Pi stream arrives on the next turn.
-        assert.equal(h.workingText(), "Waiting", "claimed AGY phase alone does not start the clock");
+        assert.equal(h.workingText(), "Waiting · 4s", "claimed AGY phase alone does not start the clock");
         await flushHost(); sample("4s"); samples.thought = /Thinking/.test(h.text());
         tick(8_000);
         listener.onUpdate({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "synthetic thought" } });
@@ -1501,9 +1500,9 @@ for (const agy of [false, true]) test(`stage one response timeline: ${agy ? "AGY
     await h.dispatch("agent_settled");
     samples.footer = h.text().match(/Completed · \d+s/)?.[0];
     t.diagnostic(JSON.stringify(samples));
-    assert.deepEqual(samples, { "0s": "Waiting", "4s": "Working · 0s", thought: true, "12s": "Working · 8s",
-      "18s Run": agy ? [18000, 0, false] : [12000, 6000, false], "26s Run": agy ? [18000, 8000, true] : [12000, 14000, true],
-      "30s Run": agy ? [18000, 8000, false] : [12000, 14000, false], "32s Run": agy ? [18000, 10000, true] : [12000, 16000, true], footer: "Completed · 30s" });
+    assert.deepEqual(samples, { "0s": "Waiting · 0s", "4s": "Working · 4s", thought: true, "12s": "Working · 12s",
+      "18s Run": [18000, 0, false], "26s Run": [18000, 8000, true],
+      "30s Run": [18000, 8000, true], "32s Run": [18000, 8000, true], footer: "Completed · 34s" });
   } finally { await h.cleanup(); }
 });
 
@@ -1552,8 +1551,8 @@ test("stage one: real Pi agent loop and offline Faux keep response and settlemen
     await h.dispatch("agent_settled");
     samples.footer = h.text().match(/Completed(?: · \d+s)?/)?.[0];
     t.diagnostic(JSON.stringify(samples));
-    assert.deepEqual(samples, { submitted: "Waiting", thinkingStart: "Waiting", thinking: true,
-      thinkingDelta: "Working · 0s", textDelta: "Working · 14s", footer: "Completed · 22s" });
+    assert.deepEqual(samples, { submitted: "Waiting · 0s", thinkingStart: "Waiting · 4s", thinking: true,
+      thinkingDelta: "Working · 12s", textDelta: "Working · 26s", footer: "Completed · 34s" });
   } finally { faux.unregister(); await h.cleanup(); }
 });
 
@@ -1649,14 +1648,14 @@ for (const afterDelta of [false, true]) test(`stage one: real Faux abort ${after
           assert.notEqual(latest.content, start?.content);
           await h.dispatch(event.type, event);
           assert.match(renderThought() ?? "", /\bThinking\b/);
-          assert.equal(h.workingText(), "Waiting");
+          assert.equal(h.workingText(), "Waiting · 4s");
           t.mock.timers.tick(afterDelta ? 8_000 : 11_000);
           if (!afterDelta) abort.abort();
         } else if (ev.type === "thinking_delta") {
           deltas++;
           assert.equal(Date.now(), at + 12_000);
           await h.dispatch(event.type, event);
-          assert.equal(h.workingText(), "Working · 0s");
+          assert.equal(h.workingText(), "Working · 12s");
           t.mock.timers.tick(3_000);
           abort.abort();
         } else await h.dispatch(event.type, event);
@@ -1678,7 +1677,7 @@ for (const afterDelta of [false, true]) test(`stage one: real Faux abort ${after
     assert.match(atEnd ?? "", /\bThought · 11s\b/);
     assert.equal(afterRepaint, atEnd);
     assert.doesNotMatch(h.text(), /\bThinking\b/);
-    assert.equal(footer, afterDelta ? "Cancelled · 3s" : "Cancelled");
+    assert.equal(footer, "Cancelled · 15s");
   } finally { faux.unregister(); await h.cleanup(); }
 });
 
@@ -1712,10 +1711,10 @@ test("stage one: cancelling after empty thinking_start persists the elapsed foot
     await h.dispatch("message_update", { message: { ...message }, assistantMessageEvent: { type: "thinking_start", contentIndex: 0 } });
     t.mock.timers.tick(6_000); message.stopReason = "aborted";
     await h.dispatch("message_end", { message }); await h.dispatch("agent_settled", { aborted: true });
-    assert.match(h.text(), /Cancelled · 6s/);
-    assert.equal(h.branch.find((e) => e.customType === "pi-visor:turn-footer")?.data.durationMs, 6_000);
+    assert.match(h.text(), /Cancelled · 10s/);
+    assert.equal(h.branch.find((e) => e.customType === "pi-visor:turn-footer")?.data.durationMs, 10_000);
     assert.equal(h.controller.frames.length, 0);
-    t.mock.timers.tick(3_000); assert.match(h.text(), /Cancelled · 6s/);
+    t.mock.timers.tick(3_000); assert.match(h.text(), /Cancelled · 10s/);
   } finally { await h.cleanup(); }
 });
 
@@ -1729,7 +1728,7 @@ for (const agy of [false, true]) test(`Run excludes Waiting: ${agy ? "AGY" : "Pi
     await h.dispatch("message_update", { message: placeholder, assistantMessageEvent: { type: "thinking_start", contentIndex: 0, delta: "" } });
     const beforeTool = () => {
       t.mock.timers.tick(18_000);
-      assert.equal(h.workingText(), "Waiting");
+      assert.equal(h.workingText(), "Waiting · 18s");
       assert.equal(h.controller.frames.length, 0);
     };
     const body = async () => {
@@ -1764,12 +1763,12 @@ for (const agy of [false, true]) test(`Run excludes Waiting: ${agy ? "AGY" : "Pi
     }
     await h.dispatch("agent_settled", { aborted: false });
     assert.equal(runDuration(), 8_000);
-    assert.match(h.controller.frames[0].group.render(80).map(stripTerminalSequences).join("\n"), /\b8s · 1 tool/);
-    assert.match(h.text(), /Completed · 16s/);
+    assert.match(h.controller.frames[0].group.render(80).map(stripTerminalSequences).join("\n"), /● 1 tool · 8s/);
+    assert.match(h.text(), /Completed · 34s/);
   } finally { await h.cleanup(); }
 });
 
-test("Run clock: AGY keeps its later tool start after thinking and excludes the paused prose interval", async (t) => {
+test("Run clock: AGY keeps its later tool start after thinking and isolates segmented Runs", async (t) => {
   const at = 1_700_000_200_000;
   t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: at });
   const h = await harness();
@@ -1779,7 +1778,7 @@ test("Run clock: AGY keeps its later tool start after thinking and excludes the 
       t.mock.timers.tick(7_000);
       listener.onUpdate({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "synthetic thought before Run" } });
       await flushHost();
-      assert.match(h.workingText(), /Working · 0s/);
+      assert.match(h.workingText(), /Working · 7s/);
       t.mock.timers.tick(11_000);
       turn(listener, "agy-run-first"); await flushHost();
       const frame = h.controller.frames[0];
@@ -1791,18 +1790,20 @@ test("Run clock: AGY keeps its later tool start after thinking and excludes the 
       t.mock.timers.tick(9_000); h.text();
       assert.equal(frame.group.model.durationMs, 8_000);
       turn(listener, "agy-run-second"); await flushHost();
-      assert.equal(frame.paused, false);
-      assert.equal(frame.firstClockStart, at + 18_000);
+      assert.equal(h.controller.frames.length, 2);
+      const frame2 = h.controller.frames[1];
+      assert.equal(frame2.paused, false);
       t.mock.timers.tick(2_000);
       finishTool(listener, "agy-run-second"); await flushHost();
       agyText(listener, "synthetic final prose after continuation"); await flushHost();
-      assert.equal(frame.paused, true);
-      assert.equal(frame.group.model.durationMs, 10_000);
+      assert.equal(frame2.paused, true);
+      assert.equal(frame.group.model.durationMs, 8_000);
+      assert.equal(frame2.group.model.durationMs, 2_000);
       return completion;
     }, { forward: true, allowError: true });
     assert.equal(events.at(-1)?.type, "done", JSON.stringify(events.at(-1)));
     await h.dispatch("agent_settled");
-    assert.match(h.text(), /Completed · 30s/);
+    assert.match(h.text(), /Completed · 37s/);
   } finally { await h.cleanup(); }
 });
 
@@ -1831,7 +1832,7 @@ for (const variant of ["thinking on placeholder", "later Pi mount", "no lifecycl
       await h.dispatch("message_end", { message });
       await h.dispatch("tool_execution_start", { toolCallId: "run-start-variant", toolName: "fixture_hold" });
       const frame = h.controller.frames[0];
-      const expected = start + (variant === "later Pi mount" ? 12_000 : variant === "thinking on placeholder" ? 7_000 : 18_000);
+      const expected = start + 18_000;
       assert.equal(frame.firstClockStart, expected);
       t.mock.timers.tick(2_000); h.text();
       assert.equal(frame.group.model.durationMs, Date.now() - expected);
@@ -1841,7 +1842,7 @@ for (const variant of ["thinking on placeholder", "later Pi mount", "no lifecycl
 }
 
 for (const [outcome, aborted, label] of [["error", false, "Failed"], ["aborted", true, "Cancelled"]] as const) {
-  test(`P0 joint: ${label} before any response has an untimed terminal attachment, not a fake answer or old answer suffix`, async (t) => {
+  test(`P0 joint: ${label} before any response has a terminal attachment, not a fake answer or old answer suffix`, async (t) => {
     t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: 1_700_000_300_000 });
     const h = await harness();
     try {
@@ -1853,13 +1854,13 @@ for (const [outcome, aborted, label] of [["error", false, "Failed"], ["aborted",
       await h.dispatch("message_start", { message: placeholder });
       await h.dispatch("message_update", { message: placeholder, assistantMessageEvent: { type: "thinking_start", delta: "" } });
       t.mock.timers.tick(10_000);
-      assert.equal(h.workingText(), "Waiting");
+      assert.equal(h.workingText(), "Waiting · 10s");
       h.chat.addChild(new Text(`synthetic current ${label} terminal content`, 0, 0));
       const persisted = JSON.stringify(h.branch);
       await h.dispatch("agent_before_settle", { outcome, continue: false });
       await h.dispatch("agent_settled", { aborted });
-      assert.equal(h.workingText(), ""); assert.equal(h.text().split("\n").at(-1)?.trim(), label);
-      assert.ok(h.text().indexOf(label) >= 0); assert.doesNotMatch(h.text(), new RegExp(`${label} ·`));
+      assert.equal(h.workingText(), ""); assert.equal(h.text().split("\n").at(-1)?.trim(), `${label} · 10s`);
+      assert.ok(h.text().indexOf(label) >= 0);
       assert.doesNotMatch(oldComponent.render(80).map(stripTerminalSequences).join("\n"), new RegExp(label));
       assert.equal(h.controller.frames.length, 0); assert.equal(JSON.stringify(h.branch.filter((e) => e.customType !== "pi-visor:turn-footer")), persisted);
       assert.equal(h.branch.filter((e) => e.customType === "pi-visor:turn-footer").length, 1);
@@ -1899,10 +1900,10 @@ test("P0 joint: actual AGY transport failure before model response stays untimed
     await h.loadNative(); await h.loadVisor(); h.user(); await h.dispatch("agent_start");
     await h.run(async () => { throw new Error("synthetic provider failure"); }, { forward: true, allowError: true });
     assert.equal(h.connections.at(-1)!.events.at(-1)!.request.outcome, "failed");
-    assert.equal(h.workingText(), "Waiting"); assert.doesNotMatch(h.text(), /Completed/);
+    assert.equal(h.workingText(), "Waiting · 0s"); assert.doesNotMatch(h.text(), /Completed/);
     await h.dispatch("agent_settled", { aborted: false });
-    assert.equal(h.workingText(), ""); assert.equal(h.text().split("\n").at(-1)?.trim(), "Failed");
-    assert.equal(h.controller.frames.length, 0); assert.doesNotMatch(h.text(), /Failed ·|Completed/);
+    assert.equal(h.workingText(), ""); assert.equal(h.text().split("\n").at(-1)?.trim(), "Failed · 0ms");
+    assert.equal(h.controller.frames.length, 0); assert.doesNotMatch(h.text(), /Completed/);
   } finally { await h.cleanup(); }
 });
 
@@ -1955,7 +1956,7 @@ test("P0 review joint: real Native failure is not replaced by generic Pi complet
     assert.equal(h.connections.at(-1)!.events.at(-1)!.request.outcome, "failed");
     await h.dispatch("agent_before_settle", { outcome: "completed", continue: false });
     await h.dispatch("agent_settled", { aborted: false });
-    assert.equal(h.workingText(), ""); assert.equal(h.text().split("\n").at(-1)?.trim(), "Failed");
+    assert.equal(h.workingText(), ""); assert.equal(h.text().split("\n").at(-1)?.trim(), "Failed · 0ms");
     assert.doesNotMatch(h.text(), /Completed/);
   } finally { await h.cleanup(); }
 });
@@ -2022,8 +2023,8 @@ test("P0 joint: actual old AGY transport completion updates its old Run, never t
     const oldGroup = h.controller.frames[0].group; t.mock.timers.tick(5000);
     h.user("p0-new-user"); await h.selectPi();
     await h.dispatch("message_start", { message: { role: "user", content: "synthetic new request" } });
-    assert.equal(h.workingText(), "Waiting");
-    release.resolve(); await oldRun; assert.equal(h.workingText(), "Waiting");
+    assert.equal(h.workingText(), "Waiting · 0s");
+    release.resolve(); await oldRun; assert.equal(h.workingText(), "Waiting · 0s");
     oldGroup.setExpanded(true); assert.match(oldGroup.render(100).map(stripTerminalSequences).join("\n"), /synthetic late old output/);
     const message = p0Message([{ type: "text", text: "synthetic new Pi final" }]);
     await h.dispatch("message_start", { message }); t.mock.timers.tick(10_000);
@@ -2043,9 +2044,9 @@ test("P0 joint: an old null-boundary Native runtime snapshot cannot hijack a new
     await entered.promise; await h.loadVisor();
     assert.equal(h.connections.at(-1)!.snapshot!.requests[0].boundaryEntryId, null);
     h.user(); await h.selectPi();
-    await h.dispatch("agent_start"); assert.equal(h.workingText(), "Waiting");
+    await h.dispatch("agent_start"); assert.equal(h.workingText(), "Waiting · 0s");
     release.resolve(); await oldRun; t.mock.timers.tick(10_000);
-    assert.equal(h.workingText(), "Waiting"); assert.doesNotMatch(h.text(), /Completed · 10s/);
+    assert.equal(h.workingText(), "Waiting · 10s"); assert.doesNotMatch(h.text(), /Completed · 10s/);
   } finally { release.resolve(); if (oldRun) await oldRun; await h.cleanup(); }
 });
 
@@ -2101,9 +2102,9 @@ test("A joint: provider error without body persists its actual terminal message 
     assert.ok(footer); assert.equal(footer.data.target.kind, "terminal");
     const target = h.branch.find((e) => e.id === footer.data.target.entryId)!;
     assert.equal(target.type, "message"); assert.equal(target.message.role, "assistant"); assert.equal(target.message.stopReason, "error");
-    assert.equal(footer.data.durationMs, undefined);
+    assert.equal(footer.data.durationMs, 0);
     await h.unload("visor"); await h.loadVisor(); h.mode.renderSessionItems(h.branch.map((e) => e.type === "message" ? e.message : e));
-    assert.equal(h.text().split("\n").at(-1)?.trim(), "Failed");
+    assert.equal(h.text().split("\n").at(-1)?.trim(), "Failed · 0ms");
   } finally { await h.cleanup(); }
 });
 

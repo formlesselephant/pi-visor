@@ -1,6 +1,10 @@
 import { CustomEditor, InteractiveMode, ToolExecutionComponent, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { Spacer, stripTerminalSequences, Text, visibleWidth, type Component } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, Text, visibleWidth, type Component } from "@earendil-works/pi-tui";
 import { RunGroup } from "./run-group.js";
+import { StatusGroup, isLongStatusMessage } from "./status-group.js";
+import { ThoughtGroup, extractThoughtLines } from "./thought-group.js";
+import { ThoughtGrouping } from "./thought-grouping.js";
+import { TopLevelSpacing, agySlot } from "./top-level-spacing.js";
 import { CommentaryRunChild, ToolRunChild } from "./run-child.js";
 import { AgyProse } from "./agy-prose.js";
 import type { RunTokens } from "./run-status.js";
@@ -59,6 +63,8 @@ export interface FrameRecord {
   baseMs: number;
   /** True while body text paused the Run; a later real tool resumes it. */
   paused: boolean;
+  /** AGY v2: contentIndex of prose preceding this segmented frame; earlier queued prose must not fold it. */
+  afterContentIndex?: number;
 }
 /** Same rule as pi-adapter's validTime (finite and positive). Kept under the short name the file uses throughout. */
 const valid = validTime;
@@ -78,42 +84,11 @@ const asTool = (c: Component) => c as unknown as import("@earendil-works/pi-codi
 export const key = Symbol.for("pi.visor.run-integration.instance.v1");
 
 export type Mutable = Record<string | symbol, any>;
-const agySlotSymbol = Symbol("pi.visor.agySlot");
-const agySlot = (): Component => Object.assign({ render: () => [], invalidate() {} }, { [agySlotSymbol]: true });
-const visorGapSymbol = Symbol("pi.visor.topLevelGap");
-type GapSpacer = Spacer & { [visorGapSymbol]?: true };
-const isVisorGap = (c: Component | undefined): boolean => Boolean(c && (c as GapSpacer)[visorGapSymbol]);
-function isVisiblyEmptyTopLevel(component: Component): boolean {
-  if ((component as { [agySlotSymbol]?: boolean })[agySlotSymbol]) return true;
-  if (component instanceof RunGroup && component.counts.tools === 0) return true;
-  if (component.constructor?.name === "Spacer") {
-    const lines = (component as { lines?: unknown }).lines;
-    return typeof lines === "number" && lines <= 0;
-  }
-  if (component.constructor?.name === "AssistantMessageComponent") {
-    const inner = (component as { contentContainer?: { children?: Component[] } }).contentContainer?.children;
-    if (!Array.isArray(inner) || inner.length === 0) return true;
-    return inner.every((child) => child.constructor?.name === "Spacer");
-  }
-  return false;
+function hasVisibleText(message: TranscriptMessage | undefined): boolean {
+  return Array.isArray(message?.content) && message.content.some((b) => b?.type === "text" && typeof b.text === "string" && !!b.text.trim());
 }
-function isGrayBox(component: Component): boolean {
-  const cName = component.constructor?.name;
-  if (
-    cName === "UserMessageComponent" ||
-    cName === "CompactionSummaryMessageComponent" ||
-    cName === "BranchSummaryMessageComponent" ||
-    cName === "CompactedHistoryNoticeComponent"
-  ) return true;
-  if (cName === "CustomMessageComponent") {
-    const custom = (component as { customComponent?: Component }).customComponent;
-    return custom ? isGrayBox(custom) : true;
-  }
-  if (cName === "Box") {
-    const padY = (component as { paddingY?: unknown }).paddingY;
-    return typeof padY === "number" && padY > 0;
-  }
-  return false;
+function isTerminalNoticeMessage(message: TranscriptMessage | undefined): boolean {
+  return message?.stopReason === "error" || message?.stopReason === "aborted";
 }
 export function replace(target: Mutable, property: string | symbol, value: unknown): () => void {
   const descriptor = Object.getOwnPropertyDescriptor(target, property);
@@ -145,14 +120,15 @@ export class TranscriptGrouping {
   rebuilding = 0;
   message?: TranscriptMessage;
   current?: FrameRecord;
-  provisional?: Component;
-  private pendingRows: Component[] = [];
   private readonly noticeLayout = {
     spacers: new WeakMap<Component, Component>(),
     provisionalStatuses: new WeakSet<Component>(),
   };
   private owners = new WeakMap<object, FrameRecord>();
   private notes = new WeakMap<object, { view: CommentaryRunChild; start?: number }>();
+  private readonly thoughts: ThoughtGrouping;
+  private readonly statusGroups: StatusGroup[] = [];
+  private readonly spacing = new TopLevelSpacing();
   private activityId?: number;
   private lastActivityMessage?: TranscriptMessage;
   private footerUndo = new Map<string, () => void>();
@@ -181,7 +157,6 @@ export class TranscriptGrouping {
   private counted = new WeakSet<object>();
   private original: Pick<TranscriptContainer, "addChild" | "removeChild" | "clear" | "render">;
   private undo: Array<() => void> = [];
-  private arrayUndo?: () => void;
   private componentUndo: Array<() => void> = [];
   private toolUndo = new WeakMap<object, () => void>();
   private externalTools = new Map<string, { component: Component; startedAt: number; ended: boolean }>();
@@ -189,7 +164,6 @@ export class TranscriptGrouping {
   private agyRequestOutcomes = new Map<string, RequestSnapshot["outcome"]>();
   private pendingExternalIds = new Set<string>();
   private liveExternalActive = false;
-  private suppressedLeadingSpacers = new WeakSet<Spacer>();
   private pendingCollapseFrames = new Set<FrameRecord>();
   /** requestIds whose tools this controller has mounted live; a persisted entry with one is a duplicate. */
   private mountedRequests = new Set<string>();
@@ -205,6 +179,14 @@ export class TranscriptGrouping {
     private readonly outputPad: () => number = () => 0,
   ) {
     this.original = { addChild: chat.addChild, removeChild: chat.removeChild, clear: chat.clear, render: chat.render };
+    this.thoughts = new ThoughtGrouping(
+      {
+        get children() { return chat.children; },
+        addDirect: (component) => this.original.addChild.call(this.chat, component),
+        rawRemove: (component) => this.rawRemove(component),
+      },
+      this.theme,
+    );
   }
   install(): boolean {
     try {
@@ -214,10 +196,9 @@ export class TranscriptGrouping {
       this.undo.push(replace(this.chat as unknown as Mutable, "clear", () => this.reset()));
       this.undo.push(replace(this.chat as unknown as Mutable, "render", (width: number) => {
         this.refreshLive();
-        this.syncTopLevelSpacing();
+        this.spacing.sync(this.chat.children);
         return this.original.render.call(this.chat, width);
       }));
-      this.patchSplice();
       return true;
     } catch (error) { this.fail(error); return false; }
   }
@@ -225,15 +206,6 @@ export class TranscriptGrouping {
     if (!this.active) { fallback(); return; }
     try { action(); }
     catch (error) { this.fail(error); fallback(); }
-  }
-  private patchSplice(): void {
-    this.arrayUndo?.();
-    const array = this.chat.children;
-    this.arrayUndo = replace(array as unknown as Mutable, "splice", (index: number, count: number, ...items: Component[]) => {
-      const removed = Array.prototype.splice.call(array, index, count, ...items) as Component[];
-      if (this.provisional && !this.current) this.pendingRows.push(...items);
-      return removed;
-    });
   }
   private rawRemove(component: Component): void {
     const index = this.chat.children.indexOf(component);
@@ -251,13 +223,14 @@ export class TranscriptGrouping {
       return;
     }
     if (kind === "AssistantMessageComponent") {
+      this.collapsePendingStatuses();
       const m = (component as unknown as { lastMessage?: TranscriptMessage }).lastMessage ?? this.message;
       if (m) this.footerMessages.set(m, component);
       if (this.live && !this.rebuilding) this.bodySegments.set(component, new Set());
-      const hasText = Array.isArray(m?.content) && m!.content!.some((b) => b?.type === "text" && typeof b.text === "string" && !!b.text.trim());
-      if (hasText) {
-        // Commentary stays outside tool groups in native Markdown; close the prior segment cleanly.
-        if (this.current) this.closeCurrentSegmentForBody();
+      if (hasVisibleText(m) || isTerminalNoticeMessage(m)) {
+        // Commentary and terminal error/abort notices stay outside tool/thought groups.
+        this.thoughts.closePending(this.live && !this.rebuilding);
+        if (hasVisibleText(m) && this.current) this.closeCurrentSegmentForBody();
         this.original.addChild.call(this.chat, component);
         return;
       }
@@ -269,10 +242,11 @@ export class TranscriptGrouping {
         this.owners.set(component, this.current);
         return;
       }
-      this.original.addChild.call(this.chat, component);
+      this.thoughts.record(component, valid(m?.timestamp));
       return;
     }
     if (kind === "ToolExecutionComponent") {
+      this.collapsePendingStatuses();
       const id = String((component as unknown as { toolCallId: string }).toolCallId);
       if (this.live && !this.rebuilding && this.tools.has(id)) return;
       const frame = this.ensureFrame();
@@ -287,6 +261,7 @@ export class TranscriptGrouping {
       this.startFrameForTool(frame);
       if (this.live && !this.rebuilding) frame.group.applyAutoLayer(true);
       const time = this.times.get(id);
+      if (this.rebuilding) this.observeTime(frame, time?.assistant);
       const piWait = this.live && !this.rebuilding && (component as unknown as { executionStarted?: boolean }).executionStarted === false
         ? this.piToolWaits.get(id) : undefined;
       const metadata = this.rebuilding ? { timing: this.derived(time), stopped: time?.stopped } : piWait ? { piWait } : undefined;
@@ -302,26 +277,22 @@ export class TranscriptGrouping {
       this.owners.set(component, this.current);
     } else {
       this.original.addChild.call(this.chat, component);
-      if (this.provisional && !this.current) this.pendingRows.push(component);
     }
   }
   aroundNativeNotice<T>(call: () => T, paddingX: number, status?: () => readonly unknown[], statusGroup?: RunGroup): T {
     const current = this.current;
-    const provisional = this.provisional;
     const frame = statusGroup ? this.frames.find((item) => item.group === statusGroup) : current;
     const group = frame?.group;
-    if (this.rebuilding || (statusGroup ? group !== statusGroup : current ? !current.acceptsRows : !provisional)) return call();
-    const children = group?.children ?? this.chat.children;
+    if (this.rebuilding || !group || (statusGroup ? group !== statusGroup : !current?.acceptsRows)) return call();
+    const children = group.children;
     const before = children.slice();
-    const pendingCount = this.pendingRows.length;
     const result = call();
-    if (this.rebuilding || this.current !== current || this.provisional !== provisional ||
-        (statusGroup ? this.logicalTail() !== statusGroup : current && !current.acceptsRows) ||
-        children !== (group?.children ?? this.chat.children) || children.length !== before.length + 2 ||
+    if (this.rebuilding || this.current !== current ||
+        (statusGroup ? this.logicalTail() !== statusGroup : !current?.acceptsRows) ||
+        children !== group.children || children.length !== before.length + 2 ||
         !before.every((child, i) => children[i] === child)) return result;
     const [spacer, notice] = children.slice(before.length);
-    if (group ? !this.frames.includes(frame!) || this.owners.get(spacer) !== frame || this.owners.get(notice) !== frame :
-        this.pendingRows.length !== pendingCount + 2 || this.pendingRows[pendingCount] !== spacer || this.pendingRows[pendingCount + 1] !== notice) return result;
+    if (!this.frames.includes(frame!) || this.owners.get(spacer) !== frame || this.owners.get(notice) !== frame) return result;
     if (status) {
       const [lastSpacer, lastText] = status();
       if (lastSpacer !== spacer || lastText !== notice) return result;
@@ -334,7 +305,6 @@ export class TranscriptGrouping {
         prototype?.constructor?.name === "ThemedText" && Object.getPrototypeOf(prototype)?.constructor?.name === "Text" &&
         typeof text.build === "function" && text.paddingX === paddingX && text.paddingY === 0) {
       this.noticeLayout.spacers.set(spacer, notice);
-      if (status && !group) this.noticeLayout.provisionalStatuses.add(notice);
     }
     return result;
   }
@@ -460,38 +430,52 @@ export class TranscriptGrouping {
     this.userStartedAt = undefined;
     if (!this.rebuilding) this.rebuildMessageMeta = undefined;
   }
-  private ensureFrame(): FrameRecord {
+  private ejectAssistantWithBody(component: Component): void {
+    if (this.thoughts.eject(component)) return;
+    const frame = this.owners.get(component);
+    if (frame) {
+      frame.group.removeChild(component);
+      this.owners.delete(component);
+      this.notes.delete(component);
+      const gIdx = this.chat.children.indexOf(frame.group);
+      if (gIdx >= 0) Array.prototype.splice.call(this.chat.children, gIdx + 1, 0, component);
+      else this.original.addChild.call(this.chat, component);
+    }
+  }
+  private ensureFrame(excludeThought?: Component): FrameRecord {
     if (this.current) return this.current;
     // Retain boundary/member timing facts independently of the user-row clock presentation.
     const group = new RunGroup({ index: this.frames.length + 1, live: this.live && !this.rebuilding, displayTime: this.userStartedAt }, this.theme, undefined, this.noticeLayout);
     // Live Runs read the instance phase; a rebuild purely from history stays static.
-    const frame: FrameRecord = { group, firstClockCandidate: this.provisional && this.notes.get(this.provisional)?.start,
-      live: this.live && !this.rebuilding, acceptsRows: true, hasFirst: false, baseMs: 0, paused: false };
+    const frame: FrameRecord = { group, live: this.live && !this.rebuilding, acceptsRows: true, hasFirst: false, baseMs: 0, paused: false };
     this.frames.push(frame);
     if (frame.live) this.cycleFrames.add(frame);
     this.current = frame;
-    this.original.addChild.call(this.chat, group);
+    const insertAt = this.thoughts.adoptInto((component, timestamp) => {
+      const view = frame.group.addCommentary(asAssistant(component), { timestamp });
+      this.notes.set(component, { view, start: frame.live ? this.now() : undefined });
+      this.owners.set(component, frame);
+    }, excludeThought);
+    if (insertAt >= 0) Array.prototype.splice.call(this.chat.children, insertAt, 0, group);
+    else this.original.addChild.call(this.chat, group);
     return frame;
   }
   /**
    * Close the current tool-group segment when visible prose arrives:
-   * - If no tool is still running, freeze its clock, auto-collapse clean untouched groups, and detach `current`.
+   * - If no tool is still running, freeze its clock, auto-collapse the group, and detach `current`.
    * - If tools are still executing in parallel, keep the group open until they finish.
    */
   private closeCurrentSegmentForBody(): void {
     const frame = this.current;
     if (!frame) return;
-    const hasRunning = frame.group.counts.tools > 0 && frame.group.counts.tools !== frame.group.counts.completedTools;
-    if (hasRunning) {
+    if (frame.group.hasRunningTools) {
       frame.acceptsRows = false;
+      this.pendingCollapseFrames.add(frame);
       return;
     }
     this.freezeGroupIfIdle(frame);
     if (this.live && !this.rebuilding && frame.group.counts.tools > 0) {
-      const outcome = frame.group.model.outcome;
-      if (frame.group.counts.errors === 0 && outcome !== "failed" && outcome !== "cancelled" && outcome !== "interrupted") {
-        frame.group.applyAutoLayer(false);
-      }
+      frame.group.applyAutoLayer(false);
       frame.live = false;
       frame.group.setMetadata({ live: false });
       this.cycleFrames.delete(frame);
@@ -499,101 +483,14 @@ export class TranscriptGrouping {
     frame.acceptsRows = false;
     this.current = undefined;
   }
-  /**
-   * Top-level transcript spacing rule (inside RunGroup tool lists stays untouched):
-   * - Directly below a native gray box (user prompt, compaction/branch summary, default custom box): tight (0 blank rows).
-   * - Otherwise (after Thought, Commentary, Markdown, another tool bar, etc.): exactly 1 blank row.
-   * Uses real Spacer(1) gap children and toggles native leading Spacer.lines (0/1) so Container.handleMouse stays aligned.
-   */
-  private syncTopLevelSpacing(): void {
-    const children = this.chat.children;
-    if (!Array.isArray(children)) return;
-    // Remove stale visor-managed gap spacers first if any are adjacent or before non-groups.
-    let i = 0;
-    let prev: Component | undefined;
-    while (i < children.length) {
-      const child = children[i];
-      if (isVisorGap(child)) {
-        const next = children[i + 1];
-        const keep = Boolean(
-          prev &&
-          !isGrayBox(prev) &&
-          prev.constructor?.name !== "Spacer" &&
-          next instanceof RunGroup &&
-          next.counts.tools > 0,
-        );
-        if (!keep) {
-          Array.prototype.splice.call(children, i, 1);
-          continue;
-        }
-        i++;
-        continue;
-      }
-      if (isVisiblyEmptyTopLevel(child)) {
-        i++;
-        continue;
-      }
-      if (child instanceof RunGroup && child.counts.tools > 0) {
-        const prevChild = children[i - 1];
-        const needsGap = Boolean(prev && !isGrayBox(prev) && prev.constructor?.name !== "Spacer");
-        if (needsGap && !isVisorGap(prevChild)) {
-          const gap = new Spacer(1) as GapSpacer;
-          gap[visorGapSymbol] = true;
-          Array.prototype.splice.call(children, i, 0, gap);
-          i++;
-        } else if (!needsGap && isVisorGap(prevChild)) {
-          Array.prototype.splice.call(children, i - 1, 1);
-          i--;
-        }
-      } else if (child.constructor?.name === "AssistantMessageComponent") {
-        const firstInner = (child as { contentContainer?: { children?: Component[] } }).contentContainer?.children?.[0];
-        if (firstInner?.constructor?.name === "Spacer") {
-          const spacer = firstInner as Spacer;
-          const spacerLines = firstInner as unknown as { lines: number };
-          if (prev && isGrayBox(prev)) {
-            if (spacerLines.lines !== 0) {
-              spacerLines.lines = 0;
-              this.suppressedLeadingSpacers.add(spacer);
-            }
-          } else if (this.suppressedLeadingSpacers.has(spacer)) {
-            spacerLines.lines = 1;
-            this.suppressedLeadingSpacers.delete(spacer);
-          }
-        }
-      }
-      prev = child;
-      i++;
-    }
-  }
-  private restoreTopLevelSpacing(): void {
-    const children = Array.isArray(this.chat.children) ? this.chat.children : [];
-    for (let i = children.length - 1; i >= 0; i--) {
-      const child = children[i];
-      if (isVisorGap(child)) {
-        Array.prototype.splice.call(children, i, 1);
-        continue;
-      }
-      if (child.constructor?.name === "AssistantMessageComponent") {
-        const firstInner = (child as { contentContainer?: { children?: Component[] } }).contentContainer?.children?.[0];
-        if (firstInner?.constructor?.name === "Spacer" && this.suppressedLeadingSpacers.has(firstInner as Spacer)) {
-          (firstInner as unknown as { lines: number }).lines = 1;
-          this.suppressedLeadingSpacers.delete(firstInner as Spacer);
-        }
-      }
-    }
-  }
   private tryAutoCollapse(frame: FrameRecord): boolean {
-    const counts = frame.group.counts;
-    if (counts.tools === 0 || counts.tools !== counts.completedTools) return false;
-    const outcome = frame.group.model.outcome;
-    if (counts.errors === 0 && outcome !== "failed" && outcome !== "cancelled" && outcome !== "interrupted") {
-      frame.group.applyAutoLayer(false);
-    }
+    if (frame.group.counts.tools === 0 || frame.group.hasRunningTools) return false;
+    frame.group.applyAutoLayer(false);
     return true;
   }
   private freezeGroupIfIdle(frame: FrameRecord): void {
     if (!frame.live || frame.paused) return;
-    if (frame.group.counts.tools === 0 || frame.group.counts.tools !== frame.group.counts.completedTools) return;
+    if (frame.group.counts.tools === 0 || frame.group.hasRunningTools) return;
     const frozen = this.elapsed(frame);
     if (frozen !== undefined) {
       frame.baseMs = frozen;
@@ -609,10 +506,11 @@ export class TranscriptGrouping {
     frame.baseMs = 0;
   }
   private observeTime(frame: FrameRecord, timestamp: number | undefined): void {
-    if (!frame.hasFirst) { frame.first = timestamp; frame.hasFirst = true; }
+    const hadFirst = frame.hasFirst;
+    if (!hadFirst) { frame.first = timestamp; frame.hasFirst = true; }
     frame.last = timestamp;
     if (!frame.live && frame.firstClockStart === undefined) frame.group.setMetadata({ timestamp: frame.first,
-      durationMs: frame.first !== undefined && frame.last !== undefined && frame.last >= frame.first ? frame.last - frame.first : undefined });
+      durationMs: hadFirst && frame.first !== undefined && frame.last !== undefined && frame.last >= frame.first ? frame.last - frame.first : undefined });
     else frame.group.setMetadata({ timestamp: frame.first });
   }
   begin(): void {
@@ -624,8 +522,23 @@ export class TranscriptGrouping {
       this.liveExternalActive = false;
     }
   }
+  collapsePendingStatuses(): void {
+    for (const group of this.statusGroups) group.setAutoExpanded(false);
+  }
+  wrapLongStatus(message: string, spacer: Component | undefined, text: Component | undefined): StatusGroup | undefined {
+    if (!this.active || this.rebuilding || !isLongStatusMessage(message) || !spacer || !text) return undefined;
+    const children = this.chat.children;
+    const textIdx = children.lastIndexOf(text);
+    if (textIdx < 1 || children[textIdx - 1] !== spacer) return undefined;
+    const group = new StatusGroup(message, [spacer, text], this.theme, true);
+    Array.prototype.splice.call(children, textIdx - 1, 2, group);
+    this.statusGroups.push(group);
+    return group;
+  }
   boundary(): void {
     this.clearPiToolWaits();
+    this.thoughts.closePending(this.live && !this.rebuilding);
+    this.collapsePendingStatuses();
     if (this.current) {
       const prior = this.current;
       const wasLive = prior.live;
@@ -633,18 +546,16 @@ export class TranscriptGrouping {
       prior.acceptsRows = false;
       prior.group.setMetadata({ live: false, ...(wasLive ? { durationMs: this.elapsed(prior) } : {}) });
       if (this.live && !this.rebuilding) {
-        // User interrupted / sent a follow-up prompt: collapse the prior clean tool group now,
+        // User interrupted / sent a follow-up prompt: collapse the prior tool group now,
         // or defer until its last in-flight tool finishes.
         if (!this.tryAutoCollapse(prior)) this.pendingCollapseFrames.add(prior);
       }
       this.cycleFrames.delete(prior);
     }
     this.current = undefined;
-    this.provisional = undefined;
-    this.pendingRows = [];
     this.bodySegments = new WeakMap();
     this.bodyTurn++;
-    // A user boundary ends collection, not request identity: late v1 updates still target these components.
+    // A user boundary ends collection, not request identity: late updates still target these components.
     this.pendingExternalIds.clear();
     this.liveExternalActive = false;
   }
@@ -715,10 +626,14 @@ export class TranscriptGrouping {
     if (!component) return;
     const note = this.notes.get(component);
     if (note?.view) note.view.setMetadata({ timestamp: valid(message.timestamp), durationMs: note.start === undefined ? undefined : Math.max(0, this.now() - note.start) });
+    if (isTerminalNoticeMessage(message) && extractThoughtLines(component).length === 0) {
+      // Never swallow an error/aborted AssistantMessageComponent inside a group.
+      this.ejectAssistantWithBody(component);
+    } else if (!hasVisibleText(message) && extractThoughtLines(component).length === 0) {
+      this.thoughts.pruneIfEmpty(component);
+    }
     if (message.stopReason === "aborted" && this.current) this.current.group.setMetadata({ outcome: "cancelled" });
     else if (message.stopReason === "error" && this.current) this.current.group.setMetadata({ outcome: "failed" });
-    this.provisional = undefined;
-    this.pendingRows = [];
   }
   markLivePiAbort(id: string, component: Component | undefined): void {
     const tool = this.tools.get(id);
@@ -748,9 +663,12 @@ export class TranscriptGrouping {
     if (!this.active) return;
     this.clearPiToolWaits();
     this.refreshLive();
+    this.thoughts.closePending(true);
+    this.collapsePendingStatuses();
     for (const frame of this.cycleFrames) {
       frame.live = false;
       frame.group.setMetadata({ live: false });
+      if (frame.group.counts.tools > 0) frame.group.applyAutoLayer(false);
       frame.group.settle();
     }
     this.pendingExternalIds.clear();
@@ -787,13 +705,8 @@ export class TranscriptGrouping {
       }
       return this.current;
     }
-    const anchor =
-      anchorHint && this.chat.children.includes(anchorHint)
-        ? anchorHint
-        : this.provisional && this.chat.children.includes(this.provisional)
-          ? this.provisional
-          : undefined;
-    const frame = this.ensureFrame();
+    const anchor = anchorHint && this.chat.children.includes(anchorHint) ? anchorHint : undefined;
+    const frame = this.ensureFrame(anchor);
     if (anchor) {
       const anchorIndex = this.chat.children.indexOf(anchor);
       if (anchorIndex >= 0) {
@@ -801,9 +714,6 @@ export class TranscriptGrouping {
         Array.prototype.splice.call(this.chat.children, anchorIndex, 0, frame.group);
       }
     }
-    // Keep the streaming/final assistant component outside RunGroup when driving external tools.
-    this.provisional = undefined;
-    this.pendingRows = [];
     return frame;
   }
   /** Stream live external agent tool calls (e.g. AGY ACP tools) into a standard Visor RunGroup. */
@@ -822,6 +732,7 @@ export class TranscriptGrouping {
     // an untracked empty frame that AGY rollback cannot discover through its tool registrations.
     let prepared: Component | undefined;
     if (!record) {
+      this.collapsePendingStatuses();
       prepared = this.createExternalTool(event.toolName, event.toolCallId, args);
       const mutable = prepared as unknown as Mutable;
       if (typeof mutable.setExpanded === "function") mutable.setExpanded(false);
@@ -953,8 +864,19 @@ export class TranscriptGrouping {
 
     for (const seg of orderedSegments) {
       const segTools = bySegment.get(seg)!;
+      const segAfterContentIndex = Math.min(...segTools.map((tool) => tool.afterContentIndex));
       let segFrame = owner.segments.get(seg);
       if (segFrame && !this.frames.includes(segFrame)) segFrame = undefined;
+      const isLatestLiveSegment = sameTurn && (orderedSegments.length === 1 || (liveUpdate && request.outcome === "running" && seg === orderedSegments.at(-1)));
+      if (!segFrame && isLatestLiveSegment && orderedSegments.length > 1 && this.current) {
+        this.current.acceptsRows = false;
+        this.current = undefined;
+      } else if (segFrame && isLatestLiveSegment && !this.current &&
+          segTools.some((t) => !this.externalTools.has(t.toolCallId) && (t.status === "pending" || t.status === "in_progress"))) {
+        this.current = segFrame;
+        segFrame.live = true;
+        this.cycleFrames.add(segFrame);
+      }
       for (const tool of segTools) {
         nextIds.add(tool.toolCallId);
         const ok = this.upsertExternalTool({
@@ -964,20 +886,26 @@ export class TranscriptGrouping {
           argsSummary: tool.argsSummary, isError: tool.status === "failed" || (tool.exitCode !== undefined && tool.exitCode !== 0),
         }, anchorHint, {
           force: true, requestId: request.requestId, noDurationFallback: true,
-          frameHint: segFrame || !sameTurn || orderedSegments.length > 1
-            ? () => segFrame ??= this.mountLateFrame(owner.before ?? anchorHint)
-            : undefined,
+          frameHint: segFrame
+            ? () => segFrame!
+            : isLatestLiveSegment
+              ? undefined
+              : () => segFrame ??= this.mountLateFrame(owner.before ?? anchorHint),
           allowOpen: liveUpdate && sameTurn && request.outcome === "running" && (previousOutcome === undefined || previousOutcome === "running"),
         });
         if (!ok) return false;
         segFrame ??= this.tools.get(tool.toolCallId)?.frame;
-        if (segFrame) owner.segments.set(seg, segFrame);
+        if (segFrame) {
+          segFrame.afterContentIndex = segAfterContentIndex;
+          owner.segments.set(seg, segFrame);
+        }
       }
       if (segFrame) {
         owner.frame ??= segFrame;
+        const wasLive = segFrame.live;
         const phase = request.phase === "waiting_permission" ? "waiting_permission"
           : request.phase === "waiting_answer" ? "waiting_answer" : "working";
-        const allSettled = segFrame.group.counts.tools > 0 && segFrame.group.counts.tools === segFrame.group.counts.completedTools;
+        const allSettled = segFrame.group.counts.tools > 0 && !segFrame.group.hasRunningTools;
         segFrame.group.setMetadata({
           ...(request.startedAt !== undefined ? { displayTime: request.startedAt } : {}),
           ...(request.outcome === "running" && !allSettled ? { live: true, phase } : { live: false, outcome: request.outcome === "running" ? "completed" : request.outcome }),
@@ -986,14 +914,17 @@ export class TranscriptGrouping {
           this.freezeGroupIfIdle(segFrame);
           segFrame.live = false;
           this.cycleFrames.delete(segFrame);
-          if (seg < orderedSegments.at(-1)! && segFrame.group.counts.errors === 0 && request.outcome === "running") {
+          if (seg < orderedSegments.at(-1)! && request.outcome === "running") {
             segFrame.group.applyAutoLayer(false);
           }
         }
         if (!this.rebuilding && previousOutcome === "running" && request.outcome !== "running" && request.outcome !== "unknown") {
-          if (segFrame.live) segFrame.group.setMetadata({ durationMs: this.elapsed(segFrame) });
-          segFrame.live = false;
-          this.cycleFrames.delete(segFrame);
+          if (wasLive) {
+            if (segFrame.live) segFrame.group.setMetadata({ durationMs: this.elapsed(segFrame) });
+            segFrame.live = false;
+            this.cycleFrames.delete(segFrame);
+            if (segFrame.group.counts.tools > 0) segFrame.group.applyAutoLayer(false);
+          }
           segFrame.group.settle();
         }
       }
@@ -1070,18 +1001,27 @@ export class TranscriptGrouping {
     if (!seen) return;
     const visible = message.content.flatMap((block, index) => (indexHint === undefined || indexHint === index) && block?.type === "text" && block.text?.trim() ? [index] : []);
     if (!visible.length) return;
-    if (!skipFold && visible.some((index) => !seen.has(index)) && this.current?.group.counts.tools) {
+    this.ejectAssistantWithBody(component);
+    this.thoughts.closePending(true);
+    this.collapsePendingStatuses();
+    const minAfter = this.current?.afterContentIndex ?? -1;
+    if (!skipFold && visible.some((index) => !seen.has(index) && index > minAfter) && this.current?.group.counts.tools) {
       this.closeCurrentSegmentForBody();
     }
     for (const index of visible) seen.add(index);
   }
-  observeAgyText(_component: Component | undefined, _message: TranscriptMessage, _type?: string, _index?: number): boolean {
-    // API v2 uses immutable segment/afterContentIndex anchors instead of guessing from stream text events.
-    return false;
-  }
-  /** Body text closes/freezes any idle current tool segment. */
-  onAssistantBody(_message: TranscriptMessage | undefined): void {
+  /** Body text closes/freezes any idle current tool segment; pure thinking/toolCall messages never do. */
+  onAssistantBody(message: TranscriptMessage | undefined, indexHint?: number): void {
     if (!this.live || this.rebuilding || !this.current) return;
+    if (!hasVisibleText(message)) return;
+    const minAfter = this.current.afterContentIndex;
+    if (minAfter !== undefined) {
+      if (indexHint !== undefined) {
+        if (indexHint <= minAfter) return;
+      } else if (Array.isArray(message?.content) && !message.content.some((b, i) => i > minAfter && b?.type === "text" && typeof b.text === "string" && !!b.text.trim())) {
+        return;
+      }
+    }
     this.closeCurrentSegmentForBody();
   }
   responseForTool?: (id: string, activityId?: number) => number | undefined;
@@ -1107,15 +1047,27 @@ export class TranscriptGrouping {
     this.notes.delete(component);
     const id = (component as unknown as { toolCallId?: string }).toolCallId;
     if (id) { this.endPiToolWait(id); this.tools.delete(id); }
+    if (component instanceof StatusGroup) {
+      const idx = this.statusGroups.indexOf(component);
+      if (idx >= 0) this.statusGroups.splice(idx, 1);
+    }
+    if (this.thoughts.remove(component)) return;
     const frame = this.owners.get(component);
     if (frame) { frame.group.removeChild(component); this.owners.delete(component); }
     else this.original.removeChild.call(this.chat, component);
-    if (this.provisional === component) this.provisional = undefined;
   }
   nativeChildren(): Component[] {
-    return this.chat.children.flatMap((child) => child instanceof RunGroup ? child.children : [child]);
+    return this.chat.children.flatMap((child) =>
+      child instanceof RunGroup || child instanceof ThoughtGroup || child instanceof StatusGroup ? child.children : [child],
+    );
   }
-  groupedNativeChildren(): Component[] { return this.frames.flatMap((frame) => frame.group.children); }
+  groupedNativeChildren(): Component[] {
+    return [
+      ...this.frames.flatMap((frame) => frame.group.children),
+      ...this.thoughts.groupedChildren(),
+      ...this.statusGroups.flatMap((group) => group.children),
+    ];
+  }
   logicalTail(): TranscriptContainer | RunGroup { return this.current?.acceptsRows ? this.current.group : this.chat; }
   insertRow(group: RunGroup, index: number, component: Component): void {
     const child = group.addRow(component);
@@ -1127,15 +1079,22 @@ export class TranscriptGrouping {
   /** Translate native custom-entry indices through the same logical child seam. */
   spliceBefore(anchor: Component | undefined, components: Component[]): void {
     const frame = anchor && this.owners.get(anchor);
-    const group = frame?.group ?? (this.current?.acceptsRows ? this.current.group : undefined);
-    if (group) {
-      let index = anchor ? group.children.indexOf(anchor) : -1;
-      if (index < 0) index = group.children.length;
-      for (const component of components) this.insertRow(group, index++, component);
+    if (frame) {
+      let index = frame.group.children.indexOf(anchor!);
+      if (index < 0) index = frame.group.children.length;
+      for (const component of components) this.insertRow(frame.group, index++, component);
+      return;
+    }
+    const topIndex = anchor ? this.chat.children.indexOf(anchor) : -1;
+    if (topIndex >= 0) {
+      this.chat.children.splice(topIndex, 0, ...components);
+      return;
+    }
+    if (this.current?.acceptsRows) {
+      let index = this.current.group.children.length;
+      for (const component of components) this.insertRow(this.current.group, index++, component);
     } else {
-      let index = anchor ? this.chat.children.indexOf(anchor) : -1;
-      if (index < 0) index = this.chat.children.length;
-      this.chat.children.splice(index, 0, ...components);
+      this.chat.children.push(...components);
     }
   }
   prepareRebuild(items: TranscriptMessage[], messageMeta?: Map<TranscriptMessage, { id: string }>): void {
@@ -1148,17 +1107,26 @@ export class TranscriptGrouping {
     for (const item of items) this.indexTime(item);
     this.message = undefined;
   }
-  /** Apply `/visor` expand/collapse/errors action across grouped runs in this transcript. */
+  /** Apply `/visor` expand/collapse/errors action across grouped runs, thought groups, and status groups in this transcript. */
   controlGroups(action: "open" | "close" | "toggle" | "errors"): number {
-    const visible = this.frames.map((frame) => frame.group).filter((group) => group.counts.tools > 0);
-    if (!visible.length) return 0;
+    const visibleRuns = this.frames.map((frame) => frame.group).filter((group) => group.counts.tools > 0);
+    const visibleThoughts = this.thoughts.visibleGroups();
+    const visibleStatuses = this.statusGroups.filter((group) => group.lineCount > 0 && this.chat.children.includes(group));
+    if (!visibleRuns.length && !visibleThoughts.length && !visibleStatuses.length) return 0;
     if (action === "toggle") {
-      const latest = visible[visible.length - 1];
-      latest.markTouched();
-      latest.setLayerExpanded(!latest.expanded);
+      const ordered: Array<RunGroup | ThoughtGroup | StatusGroup> = [...visibleRuns, ...visibleThoughts, ...visibleStatuses].sort(
+        (a, b) => this.chat.children.indexOf(a) - this.chat.children.indexOf(b),
+      );
+      const latest = ordered[ordered.length - 1];
+      if (latest instanceof RunGroup) {
+        latest.markTouched();
+        latest.setLayerExpanded(!latest.expanded);
+      } else {
+        latest.toggle();
+      }
       return 1;
     }
-    for (const group of visible) {
+    for (const group of visibleRuns) {
       group.markTouched();
       if (action === "open") {
         group.setLayerExpanded(true);
@@ -1170,11 +1138,19 @@ export class TranscriptGrouping {
         else group.setLayerExpanded(false);
       }
     }
-    return visible.length;
+    for (const group of visibleThoughts) {
+      if (action === "open") group.setManualExpanded(true);
+      else group.setManualExpanded(false);
+    }
+    for (const group of visibleStatuses) {
+      if (action === "open") group.setManualExpanded(true);
+      else group.setManualExpanded(false);
+    }
+    return visibleRuns.length + visibleThoughts.length + visibleStatuses.length;
   }
   private reset(): void {
     this.clearPiToolWaits();
-    this.restoreTopLevelSpacing();
+    this.spacing.restore(this.chat.children);
     this.pendingCollapseFrames.clear();
     this.agyProse.clear();
     const visibleTargets = this.rebuilding ? this.visibleFooterTargets : undefined;
@@ -1183,12 +1159,15 @@ export class TranscriptGrouping {
     // Public session_start/session_tree and dispose cancel the transient scope explicitly.
     for (const undo of this.componentUndo.splice(0).reverse()) undo();
     for (const frame of this.frames) frame.group.clear();
-    this.frames.length = 0; this.cycleFrames.clear(); this.times.clear(); this.tools.clear(); this.agyRequestOutcomes.clear();
+    this.thoughts.clear();
+    this.statusGroups.length = 0;
+    this.frames.length = 0;
+    this.cycleFrames.clear(); this.times.clear(); this.tools.clear(); this.agyRequestOutcomes.clear();
     this.agyTurn.clear(); this.seenExternalCalls.clear();
     this.externalTools.clear(); this.pendingExternalIds.clear(); this.liveExternalActive = false; this.mountedRequests.clear(); this.agyRequestTools.clear();
     this.owners = new WeakMap(); this.notes = new WeakMap(); this.toolUndo = new WeakMap(); this.counted = new WeakSet();
-    this.current = undefined; this.provisional = undefined; this.pendingRows = [];
-    this.original.clear.call(this.chat); this.patchSplice();
+    this.current = undefined;
+    this.original.clear.call(this.chat);
   }
   private fail(error: unknown): void {
         this.dispose();
@@ -1200,19 +1179,24 @@ export class TranscriptGrouping {
     this.pendingBoundaryMessage = undefined; this.activityBoundaryMessage = undefined; this.footerStore?.reset();
     this.active = false;
     this.clearPiToolWaits();
-    this.restoreTopLevelSpacing();
+    this.spacing.restore(this.chat.children);
     this.pendingCollapseFrames.clear();
     this.agyProse.clear();
     const children = Array.isArray(this.chat.children) ? this.chat.children : [];
-    const flat = children.flatMap((child) => child instanceof RunGroup ? [...child.children] : [child]);
+    const hadGroups = this.frames.length > 0 || this.thoughts.hasGroups || this.statusGroups.length > 0;
+    const flat = children.flatMap((child) =>
+      child instanceof RunGroup || child instanceof ThoughtGroup || child instanceof StatusGroup ? [...child.children] : [child],
+    );
     for (const undo of this.componentUndo.splice(0).reverse()) undo();
     for (const frame of this.frames) frame.group.clear();
-    this.arrayUndo?.();
-    if (this.frames.length) Array.prototype.splice.call(children, 0, children.length, ...flat);
-    this.frames.length = 0; this.cycleFrames.clear(); this.tools.clear(); this.agyRequestOutcomes.clear();
+    this.thoughts.clear();
+    this.statusGroups.length = 0;
+    if (hadGroups) Array.prototype.splice.call(children, 0, children.length, ...flat);
+    this.frames.length = 0;
+    this.cycleFrames.clear(); this.tools.clear(); this.agyRequestOutcomes.clear();
     this.agyTurn.clear(); this.seenExternalCalls.clear();
     this.externalTools.clear(); this.pendingExternalIds.clear(); this.liveExternalActive = false; this.mountedRequests.clear(); this.agyRequestTools.clear();
-    this.current = undefined; this.provisional = undefined;
+    this.current = undefined;
     this.owners = new WeakMap(); this.notes = new WeakMap();
     for (const undo of this.undo.splice(0).reverse()) undo();
   }
@@ -1592,19 +1576,19 @@ export class RunGrouping {
           if (event.type === "message_update" && event.message.api === "agy-native") {
             // The partial object can already contain later text. Only the block carrying this
             // stream event is evidence of a visible segment, not all blocks on the mutable message.
-            const behindTool = controller.observeAgyText(mode.streamingComponent, event.message, sub?.type, sub?.contentIndex);
             if ((sub?.type === "text_delta" || sub?.type === "text_end") && Number.isInteger(sub.contentIndex)) {
-              controller.onVisibleBody(mode.streamingComponent, event.message, sub.contentIndex, behindTool);
+              controller.onVisibleBody(mode.streamingComponent, event.message, sub.contentIndex);
             }
           } else controller.onVisibleBody(mode.streamingComponent, event.message);
         }
         if (event.type === "message_update" && event.message?.role === "assistant") {
-          const sub = event.assistantMessageEvent as { type?: string; delta?: string } | undefined;
+          const sub = event.assistantMessageEvent as { type?: string; delta?: string; contentIndex?: number } | undefined;
           const hasText = Array.isArray(event.message.content) && event.message.content.some(
             (b: { type?: string; text?: string }) => b.type === "text" && typeof b.text === "string" && b.text.trim().length > 0,
           );
           if (sub?.type === "text_delta" && (hasText || (typeof sub.delta === "string" && sub.delta.trim().length > 0))) {
-            controller.onAssistantBody(event.message);
+            const idx = event.message.api === "agy-native" && Number.isInteger(sub.contentIndex) ? sub.contentIndex : undefined;
+            controller.onAssistantBody(event.message, idx);
           }
         }
         const settled = event.type === "agent_settled" ? this.turnBar?.snapshot : undefined;
@@ -1707,9 +1691,15 @@ export class RunGrouping {
       const status = mode.showStatus;
       const lastStatus = () => [mode.lastStatusSpacer, mode.lastStatusText] as const;
       undo.push(replace(mode, "showStatus", (...args: unknown[]) => {
+        controller.collapsePendingStatuses();
         const tail = controller.logicalTail();
         if (!(tail instanceof RunGroup)) {
           const res = controller.aroundNativeNotice(() => status.apply(mode, args), 1, lastStatus);
+          const message = args[0];
+          if (isLongStatusMessage(message)) {
+            controller.wrapLongStatus(message, mode.lastStatusSpacer, mode.lastStatusText);
+            return res;
+          }
           const pad = typeof mode.outputPad === "number" ? mode.outputPad : 1;
           const statusText = mode.lastStatusText as { setPaddingX?: (n: number) => void } | undefined;
           if (pad > 1 && typeof statusText?.setPaddingX === "function") statusText.setPaddingX(pad);

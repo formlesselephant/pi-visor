@@ -231,8 +231,11 @@ export class PlanStore {
     if (!this.current) return false;
     const stats = planStats(this.current.steps);
     this.current.outcome = aborted ? "cancelled" : "completed";
+    const isPaused = !aborted && stats.failed === 0 && stats.completed < stats.total;
     if (stats.failed > 0) {
       this.current.expanded = true;
+    } else if (isPaused) {
+      if (!this.current.manualOverride) this.current.expanded = true;
     } else if (!this.current.manualOverride) {
       this.current.expanded = false;
     }
@@ -331,7 +334,7 @@ export class PlanWidgetComponent implements Component {
   private layoutWidth = 0;
   private hitMinX = 0;
   private hitMaxX = 0;
-  private headerRows = new Set<number>();
+  private rowCount = 0;
 
   constructor(
     private readonly store: PlanStore,
@@ -350,8 +353,8 @@ export class PlanWidgetComponent implements Component {
     if (event.y < 0 || event.y >= event.height || event.x < 0 || event.x >= event.width) return undefined;
     if (this.layoutWidth !== event.width) this.render(event.width);
     if (event.x < this.hitMinX || event.x >= this.hitMaxX) return undefined;
+    if (event.y >= this.rowCount) return undefined;
 
-    if (!this.headerRows.has(event.y)) return undefined;
     if (!this.store.toggle()) return undefined;
     this.onChanged();
     return {
@@ -368,10 +371,10 @@ export class PlanWidgetComponent implements Component {
   }
 
   render(width: number): string[] {
-    this.headerRows.clear();
     const state = this.store.state;
     if (!state) {
       this.layoutWidth = Math.max(0, Math.floor(width));
+      this.rowCount = 0;
       return [];
     }
 
@@ -395,7 +398,6 @@ export class PlanWidgetComponent implements Component {
     const headerWrapWidth = Math.max(1, innerWidth - 2);
     const headerLines = wrapTextWithAnsi(buildHeaderBody(t, state, headerWrapWidth), headerWrapWidth);
     headerLines.forEach((seg, idx) => {
-      this.headerRows.add(lines.length);
       lines.push(padRightNoTruncate((idx === 0 ? headerFirstPrefix : headerContPrefix) + seg, w));
     });
 
@@ -413,6 +415,7 @@ export class PlanWidgetComponent implements Component {
       }
     }
 
+    this.rowCount = lines.length;
     return lines;
   }
 }

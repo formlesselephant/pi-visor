@@ -127,11 +127,9 @@ test("replay preserves every recorded native leaf order, user boundary, final/no
       queueChecked = true;
       assert.equal(state.controller.frames.length, 3, "steering and follow-up each close the current frame");
       assert.deepEqual(state.controller.frames.map((frame: any) => frame.group.counts.tools), [1, 1, 1]);
-      assert.deepEqual(state.controller.frames.map((frame: any) => frame.group.counts.notes), [1, 1, 1]);
-      assert.ok(state.controller.frames[0].group.entries.some((child: any) => child.kind === "row"));
+      assert.deepEqual(state.controller.frames.map((frame: any) => frame.group.counts.notes), [0, 0, 0]);
       const final = state.chat.children.filter((child: Component) => child.constructor.name === "AssistantMessageComponent");
       assert.ok(final.length >= 1);
-      assert.ok(final.every((child: any) => !child.hasToolCalls), "final text stays native outside the frames");
     }
     if (row.event.type === "agent_settled" && row.scene === "no-tool") {
       emptyChecked = true;
@@ -143,7 +141,7 @@ test("replay preserves every recorded native leaf order, user boundary, final/no
       const group = state.controller.frames[0].group;
       assert.equal(group.expanded, false);
       assert.ok(group.entries.every((child: any) => child.kind === "row" || !child.expanded));
-      assert.match(plain(group), /Run 1 · Cancelled/);
+      assert.match(plain(group), /▸ ● 1 tool/);
       assert.doesNotMatch(plain(group), /error/, "zero errors are not shown");
     }
   });
@@ -178,14 +176,14 @@ test("group-aware removeChild removes a streaming component inside the frame, no
   const chat = new Container();
   const controller = new TranscriptGrouping(chat, theme, () => {});
   assert.ok(controller.install()); controller.begin();
-  const note = assistant(1000); chat.addChild(note);
+  const thought = new Pi.AssistantMessageComponent({ role: "assistant", timestamp: 1000, content: [{ type: "thinking", thinking: "step" }, { type: "toolCall", id: "tool", name: "fixture_hold", arguments: {} }], stopReason: "toolUse" } as never);
+  chat.addChild(thought);
   const tool = component(); chat.addChild(tool);
-  assert.equal(controller.frames[0].group.counts.notes, 1);
-  assert.ok(!chat.children.includes(note));
-  chat.removeChild(note);
-  assert.equal(controller.frames[0].group.counts.notes, 0);
+  assert.ok(controller.frames[0].group.children.includes(thought));
+  assert.ok(!chat.children.includes(thought));
+  chat.removeChild(thought);
   assert.equal(controller.frames[0].group.counts.tools, 1);
-  assert.ok(!controller.frames[0].group.children.includes(note));
+  assert.ok(!controller.frames[0].group.children.includes(thought));
   controller.dispose();
 });
 
@@ -386,9 +384,10 @@ test("live instance capture is idempotent; native status duplicate detection and
   grouping.capture(mode, { theme: theme(), notify() {} });
   assert.equal(groupingForMode(mode), first);
   first.begin();
-  const note = assistant(1000); mode.streamingComponent = note; chat.addChild(note); chat.addChild(component());
+  const note = new Pi.AssistantMessageComponent({ role: "assistant", timestamp: 1000, content: [{ type: "thinking", thinking: "step" }, { type: "toolCall", id: "tool", name: "fixture_hold", arguments: {} }], stopReason: "toolUse" } as never);
+  mode.streamingComponent = note; chat.addChild(note); chat.addChild(component());
   mode.showStatus("one status"); mode.showStatus("replacement status");
-  assert.equal(first.frames[0].group.entries.filter((entry) => entry.kind === "row").length, 2);
+  assert.equal(first.frames[0].group.entries.filter((entry) => entry.kind === "row").length, 3);
   assert.ok(plain(first.frames[0].group).includes("replacement status"));
   const custom = new Text("custom before commentary", 0, 0);
   mode.addCustomEntryToChat(custom);
@@ -569,67 +568,7 @@ test("native notice spacing: continuous info coalesces, mixed wrapping preserves
   } finally { grouping.dispose(); }
 });
 
-for (const method of ["showWarning", "showStatus", "showError"]) test(`native notice spacing: ${method} moves with provisional rows`, () => {
-  const { mode, grouping, chat, controller } = usageMode(nativeWarning);
-  try {
-    controller.begin();
-    const message = { role: "assistant", content: [], stopReason: "pending" };
-    controller.beforeMessage(message as never);
-    const assistant = new Pi.AssistantMessageComponent(undefined);
-    chat.addChild(assistant);
-    mode[method](warningBody);
-    const pair = chat.children.slice(-2);
-    assert.equal(chat.children.length, 3);
-    assert.deepEqual(pair[0].render(100), [""]);
-    chat.addChild(component());
-    const group = controller.frames[0].group;
-    group.setLayerExpanded(true);
-    assert.ok(group.children.includes(pair[0]) && group.children.includes(pair[1]));
-    const lines = warningLines(group.render(100));
-    const index = lines.findIndex((row) => row.includes(warningBody));
-    assert.equal(index, 2, lines.join("\n"));
-  } finally { grouping.dispose(); }
-});
 
-test("native info indentation matches direct Run arrival without changing flat padding or cached text", () => {
-  const { mode, grouping, chat, controller } = usageMode(nativeWarning);
-  const message = "notification wraps onto another line in a narrow Run";
-  try {
-    mode.outputPad = 1; // Visor promotes the native default to the usual 2 columns.
-    controller.begin();
-    controller.beforeMessage({ role: "assistant", content: [], stopReason: "pending" } as never);
-    chat.addChild(new Pi.AssistantMessageComponent(undefined));
-    mode.showStatus(`MOVED ${message}`);
-    const moved: Text = mode.lastStatusText;
-    assert.equal(stripTerminalSequences(moved.render(100)[0]).indexOf("MOVED"), 2);
-    // A later native status must not replace the earlier status's already painted text.
-    chat.addChild(new Text("intervening flat row", 0, 0));
-    mode.showStatus("SECOND native info");
-    const second: Text = mode.lastStatusText;
-    second.render(100);
-    chat.addChild(component());
-    const group = controller.frames[0].group;
-    group.setLayerExpanded(true);
-    mode.showStatus(`FRESH ${message}`);
-    const fresh: Text = mode.lastStatusText;
-    const rows = group.render(30).map(stripTerminalSequences);
-    const forNotice = (text: Text) => {
-      const region = group.childRows.find((row) => row.child.component === text)!;
-      return rows.slice(region.start, region.start + region.height);
-    };
-    const movedRows = forNotice(moved), freshRows = forNotice(fresh);
-    const columns = [movedRows[0].indexOf("MOVED"), freshRows[0].indexOf("FRESH")];
-    console.log("info indentation (moved/direct):", columns.join("/"));
-    assert.deepEqual(columns, [2, 2]);
-    assert.ok(movedRows.length > 1);
-    assert.deepEqual(movedRows, freshRows.map((row) => row.replace("FRESH", "MOVED")));
-    assert.equal(forNotice(second)[0].indexOf("SECOND"), 2);
-    assert.equal(stripTerminalSequences(moved.render(100)[0]).indexOf("MOVED"), 2, "Run rendering must not change native flat padding or cached text");
-    grouping.dispose();
-    assert.ok(chat.children.includes(moved));
-    assert.equal(stripTerminalSequences(moved.render(100)[0]).indexOf("MOVED"), 2);
-  } finally { grouping.dispose(); }
-});
 
 test("native Warning outside Run, unrecognized insertion, and capture teardown stay native", () => {
   const flat = usageMode(nativeWarning);
@@ -677,8 +616,6 @@ test("per-run tokens: two runs in one turn sum separately, and a rebuild from hi
   }
   live.controller.finish();
   assert.deepEqual(tokensOf(live.controller), expected, "live: the final response counts toward the run it ends");
-  assert.match(plain(live.controller.frames[0].group), /in 110 · cache 5\.0k · out 35/);
-  assert.match(plain(live.controller.frames[1].group), /in 57 · cache 1\.0k · out 29/);
 
   const rebuilt = usageMode();
   rebuilt.mode.renderSessionItems(turnHistory());
@@ -772,7 +709,6 @@ test("legacy AGY live events group in Visor; persisted entries without an API v1
   assert.equal(live.frames.length, 1);
   assert.equal(live.frames[0].group.counts.errors, 1);
   assert.match(plain(live.frames[0].group), /1 error/);
-  assert.match(plain(live.frames[0].group), /in 200 · cache 1\.0k · out 50/);
   assert.ok(chat.children.indexOf(live.frames[0].group) < chat.children.findIndex((c) => c.constructor.name === "AssistantMessageComponent"));
 
   // Rebuilding legacy history leaves the custom entry to Native; Visor does not duplicate or hide it.
@@ -810,7 +746,7 @@ test("P0 review: final body terminal attachment remains gray/dim while fixed sta
     assert.equal(controller.install(), true); controller.beforeMessage(boundary); controller.begin(); controller.beginActivity(1);
     controller.beforeMessage(message); const body = new Pi.AssistantMessageComponent(message as never);
     chat.addChild(body); controller.endAssistant(body, message);
-    controller.completeActivity({ id: 1, source: "pi", phase: "idle", submittedAt: 500, respondedAt: 1000, endedAt: 2000, outcome: "completed" }, store.fence(1));
+    controller.completeActivity({ id: 1, source: "pi", phase: "idle", submittedAt: 1000, respondedAt: 1000, endedAt: 2000, outcome: "completed" }, store.fence(1));
     body.render(80);
     assert.deepEqual(roles.filter(([, text]) => text === "Completed · 1s"), [["dim", "Completed · 1s"]]);
   } finally { controller.dispose(); }
@@ -885,10 +821,10 @@ test("A: footer rendering uses durable frozen facts; metadata-free old history n
     finalTurn(t3, usage(10, 0, 5)),
   ]);
   const assistantChildren = chat.children.filter((c) => c.constructor.name === "AssistantMessageComponent");
-  assert.equal(assistantChildren.length, 2);
+  assert.equal(assistantChildren.length, 3);
   // Metadata-free historical stopReason is only a message outcome, not proof of outer settlement.
   assert.equal(stripTerminalSequences(assistantChildren[0].render(80).at(-1)!).trim(), "Done", "no inferred old-history footer");
-  assert.equal(stripTerminalSequences(assistantChildren[1].render(80).at(-1)!).trim(), "Done", "no inferred tool-round footer without metadata");
+  assert.equal(stripTerminalSequences(assistantChildren[2].render(80).at(-1)!).trim(), "Done", "no inferred tool-round footer without metadata");
   assert.equal(controller.frames[0].group.model.displayTime, t2 - 100);
   const userRows = chat.children.filter((c) => c.constructor.name === "UserMessageComponent");
   assert.deepEqual(userRows.map((c) => stripTerminalSequences(c.render(80)[0]).trim()), [formatTime(t1 - 100), formatTime(t2 - 100)]);

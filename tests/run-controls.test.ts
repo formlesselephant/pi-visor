@@ -185,9 +185,9 @@ test("D12 later abort never relabels earlier closed success/touched/error frames
   frames[3].setLayerExpanded(false);
   controller.stopPending(frames[3].children);
   controller.finish();
-  // User boundary auto-collapses the earlier clean success group; touched/failed stay untouched.
+  // All tool groups auto-collapse on boundary/finish regardless of errors.
   assert.equal(frames[0].expanded, false); assert.equal(frames[1].expanded, false);
-  assert.equal(frames[2].expanded, true, "failed frame keeps its layer open");
+  assert.equal(frames[2].expanded, false, "failed frame also auto-collapses");
   assert.equal(frames[3].expanded, false);
   // OLD wording "Stopped". NEW (architecture v3 §2): a user stop (stopPending) is "Cancelled"; "Interrupted" is reserved
   // for process/session interruption. Earlier closed frames keep their own words.
@@ -288,10 +288,7 @@ test("errors settle collapsed; clicking red error badge opens error-only view wh
   assert.ok(!strip(reopenedLines.at(-1)!).includes("errors only"));
 });
 
-// Architecture v3 §3 (replaces the v2 "tentative collapse on streamed prose" test).
-// OLD: streamed final prose collapsed a live Run; a following tool reopened it.
-// NEW: streamed prose never changes the Run layer; only agent_settled may collapse it, once.
-test("settlement keeps an open Run open without a body transition", () => {
+test("settlement auto-collapses an open Run unless manually touched", () => {
   const chat = new Container();
   const controller = new TranscriptGrouping(chat, theme, () => {});
   assert.ok(controller.install());
@@ -301,7 +298,7 @@ test("settlement keeps an open Run open without a body transition", () => {
   assert.equal(group.expanded, true);
 
   controller.finish();
-  assert.equal(group.expanded, true);
+  assert.equal(group.expanded, false, "untouched Run auto-collapses on finish");
   // A later explicit user action is not overridden by a second settle.
   group.setLayerExpanded(true);
   group.settle();
@@ -323,8 +320,8 @@ test("/visor controlGroups supports toggle, open, close, and errors", () => {
   const err = tool("boom\nExit code: 1", true, "second-tool");
   chat.addChild(err);
   controller.finish();
-  assert.equal(controller.frames[0].group.expanded, false, "clean prior group auto-collapses on user boundary");
-  assert.equal(controller.frames[1].group.expanded, true, "failed frame keeps its layer open");
+  assert.equal(controller.frames[0].group.expanded, false, "prior group auto-collapses on user boundary");
+  assert.equal(controller.frames[1].group.expanded, false, "failed frame also auto-collapses on finish");
   assert.equal(controller.controlGroups("open"), 2);
   assert.equal(controller.frames[0].group.expanded, true);
   assert.equal(controller.frames[1].group.expanded, true);

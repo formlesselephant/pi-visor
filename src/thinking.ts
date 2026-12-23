@@ -30,6 +30,12 @@ export function installThinkingExpansion(proto: Record<string, unknown>): () => 
   };
 }
 
+export interface ThoughtMetrics {
+  live: boolean;
+  durMs?: number;
+  tokens: number;
+}
+
 export interface ThoughtLine {
   __visorThoughtLine: true;
   readonly expanded: boolean;
@@ -37,6 +43,7 @@ export interface ThoughtLine {
   handleMouse(event: TuiMouseEvent): { handled: true; render: true } | undefined;
   render(width: number): string[];
   renderInFrame?: (width: number) => string[];
+  metrics?: () => ThoughtMetrics;
   invalidate(): void;
 }
 
@@ -329,18 +336,21 @@ export class ThinkingManager {
     }
   }
 
-  buildLine(snap: ThinkSnapshot | null, owner: Record<string, unknown>, stream?: ThoughtStream): string {
+  computeMetrics(snap: ThinkSnapshot | null, owner: Record<string, unknown>, stream?: ThoughtStream): ThoughtMetrics {
     const now = Date.now();
     const bound = stream?.owner === owner;
     // Cache entries describe previous intervals. Only the mounted owner of the current stream may use the live clock.
     const interval = bound && stream === this.stream ? stream?.interval : undefined;
     const live = interval !== undefined;
     const frozen = (bound ? stream?.frozen : undefined) ?? snap;
-    const dot = themeFg(this.ctx, live ? "text" : "dim", "●");
-    
-    // 计算计时
     const durMs = interval ? Math.max(0, now - interval.startedAt + this.accumulatedMs) : frozen?.durMs;
     const tokens = live ? Math.round(this.chars / 4) : (frozen?.tokens ?? 0);
+    return { live, ...(durMs !== undefined ? { durMs } : {}), tokens };
+  }
+
+  buildLine(snap: ThinkSnapshot | null, owner: Record<string, unknown>, stream?: ThoughtStream): string {
+    const { live, durMs, tokens } = this.computeMetrics(snap, owner, stream);
+    const dot = themeFg(this.ctx, live ? "text" : "dim", "●");
     const label = themeFg(this.ctx, "text", live ? "Thinking" : "Thought");
     const stats: string[] = [];
     if (durMs !== undefined) stats.push(live ? formatDurShort(durMs) : formatDurSettled(durMs));
@@ -383,6 +393,7 @@ export class ThinkingManager {
       },
       render: (width: number) => renderAtPad(width, padVal),
       renderInFrame: (width: number) => renderAtPad(width, 0),
+      metrics: () => self.computeMetrics(snap, owner, stream),
       invalidate() {},
     };
   }

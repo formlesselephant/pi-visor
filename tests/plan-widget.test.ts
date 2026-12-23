@@ -159,7 +159,7 @@ test("settlement auto-collapses clean runs, keeps failed open, and marks aborted
   assert.equal(store.state.expanded, false);
   assert.match(widget.render(48)[0], /^▸ Plan · 2\/2 completed\s+$/);
 
-  // Partial completion on settle shows paused instead of completed
+  // Partial completion on settle shows paused and stays expanded by default
   store.apply({
     steps: [
       { title: "Done", status: "completed" },
@@ -167,6 +167,19 @@ test("settlement auto-collapses clean runs, keeps failed open, and marks aborted
     ],
   });
   store.settle(false);
+  assert.equal(store.state!.expanded, true);
+  assert.match(widget.render(48)[0], /^▾ Plan · 1\/2 · paused\s+$/);
+
+  // Manual collapse is respected when settling as paused
+  store.apply({
+    steps: [
+      { title: "Done", status: "completed" },
+      { title: "Still going", status: "in_progress" },
+    ],
+  });
+  store.toggle();
+  store.settle(false);
+  assert.equal(store.state!.expanded, false);
   assert.match(widget.render(48)[0], /^▸ Plan · 1\/2 · paused\s+$/);
 
   // Failed plan stays open on settle
@@ -203,7 +216,7 @@ test("settlement auto-collapses clean runs, keeps failed open, and marks aborted
   assert.match(widget.render(48)[0], /^▾ Plan · 0\/0\s+$/);
 });
 
-test("mouse clicks toggle header, collapse footer, and ignore side margins and right clicks", () => {
+test("mouse clicks toggle header and step text rows, and ignore side margins and right clicks", () => {
   const store = new PlanStore();
   store.apply({
     steps: [
@@ -216,32 +229,30 @@ test("mouse clicks toggle header, collapse footer, and ignore side margins and r
   const lines = widget.render(40);
   const height = lines.length; // 3 (header + 2 steps)
 
-  // Right 2-col margin ignored
+  // Right 2-col margin ignored on both header and body rows
   assert.equal(widget.handleMouse(clickAt(38, 0, 40, height)), undefined);
-  assert.equal(widget.handleMouse(clickAt(39, 0, 40, height)), undefined);
-  // Right button ignored
+  assert.equal(widget.handleMouse(clickAt(39, 1, 40, height)), undefined);
+  // Right button ignored on both header and body rows
   assert.equal(widget.handleMouse(clickAt(2, 0, 40, height, "right")), undefined);
-  // Body rows ignored
-  assert.equal(widget.handleMouse(clickAt(4, 1, 40, height)), undefined);
-  assert.equal(widget.handleMouse(clickAt(4, 2, 40, height)), undefined);
+  assert.equal(widget.handleMouse(clickAt(4, 1, 40, height, "right")), undefined);
   assert.equal(renders, 0);
 
-  // Clicking header row (row 0, including col 0 aligned with RunGroup) toggles collapse
-  const collapseHit = widget.handleMouse(clickAt(0, 0, 40, height));
-  assert.equal(collapseHit?.handled, true);
+  // Clicking a step text row (row 1) toggles collapse
+  const bodyCollapseHit = widget.handleMouse(clickAt(4, 1, 40, height));
+  assert.equal(bodyCollapseHit?.handled, true);
   assert.equal(store.state!.expanded, false);
   assert.equal(renders, 1);
 
-  // Clicking header row (row 0) re-expands
+  // Clicking header row (row 0, including col 0 aligned with RunGroup) re-expands
   const collapsedHeight = widget.render(40).length;
   const expandHit = widget.handleMouse(clickAt(0, 0, 40, collapsedHeight));
   assert.equal(expandHit?.handled, true);
   assert.equal(store.state!.expanded, true);
   assert.equal(renders, 2);
 
-  // Clicking header again collapses
+  // Clicking second step row (row 2) also collapses
   const reExpandedHeight = widget.render(40).length;
-  assert.equal(widget.handleMouse(clickAt(10, 0, 40, reExpandedHeight))?.handled, true);
+  assert.equal(widget.handleMouse(clickAt(6, 2, 40, reExpandedHeight))?.handled, true);
   assert.equal(store.state!.expanded, false);
   assert.equal(renders, 3);
 });

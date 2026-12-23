@@ -45,7 +45,7 @@ export default function visorExtension(pi: ExtensionAPI): void {
       const affected = host.grouping.control(token as Exclude<VisorAction, "plan">);
       host.thinking.tui?.requestRender();
       if (!affected) {
-        ctx.ui.notify("pi-visor: no grouped tool runs in current transcript", "info");
+        ctx.ui.notify("pi-visor: no grouped tool runs, thoughts, or status blocks in current transcript", "info");
       }
     },
   });

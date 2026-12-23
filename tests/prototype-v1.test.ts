@@ -62,8 +62,7 @@ test("prototype: native tool and mock AGY tool share one Run group and update in
   assert.equal(controller.frames[0].group.counts.errors, 1, "non-zero exit counts as a failed tool");
   assert.equal(controller.frames[0].group.counts.tools, 3);
   const text = plain(controller.frames[0].group.render(100));
-  assert.match(text, /Run 1 · /);
-  assert.match(text, /3 tools/);
+  assert.match(text, /▾ ● 3 tools · /);
   assert.match(text, /1 error/);
   controller.finish();
   grouping.dispose();
@@ -157,7 +156,7 @@ test("AGY live terminal transition settles status without altering the open laye
     group.settle = () => { settled++; original(); };
     const final: RequestSnapshot = { ...running, revision: 2, outcome: "completed", phase: "idle", tools: [{ ...running.tools[0], status: "completed" }] };
     controller.applyAgyRequest(final);
-    assert.equal(group.expanded, true, "live completion preserves the open layer before Pi agent_settled");
+    assert.equal(group.expanded, false, "live completion settles and auto-collapses the clean run");
     controller.applyAgyRequest({ ...final, revision: 3 });
     assert.equal(settled, 1, "terminal enrichment must not settle twice");
     controller.clearAgyRequests();
@@ -174,16 +173,16 @@ test("production RunGrouping consumes API v1 history only after claim and suppre
   mode.addCustomEntryToChat(entry);
   const base = chat.children.at(-1)!;
   const request: RequestSnapshot = { requestId: "req-api-1", boundaryEntryId: "user-api-1", revision: 2, outcome: "completed", phase: "idle", startedAt: 100, tools: [
-    { toolCallId: "call-api-1", order: 0, toolName: "bash", args: { command: "printf ok" }, status: "completed", outputText: "ok", durationMs: 12 },
+    { toolCallId: "call-api-1", order: 0, segment: 0, afterContentIndex: -1, toolName: "bash", args: { command: "printf ok" }, status: "completed", outputText: "ok", durationMs: 12 },
   ] };
   const handlers = new Map<string, (payload: unknown) => void>();
-  const api: NativeUiApi = { apiVersion: 1, generation: "gen-api-1",
+  const api: NativeUiApi = { apiVersion: 2, generation: "gen-api-1",
     decodeHistory: () => ({ kind: "supported", request, legacy: false }),
-    connect: () => ({ snapshot: { apiVersion: 1, generation: "gen-api-1", sessionKey: "sess-api-1", scopeKey: "scope-api-1", sequence: 1, requests: [request, { ...request, requestId: "req-live", tools: [{ ...request.tools[0], toolCallId: "live-call" }] }] }, claim: () => true, close() {} }),
+    connect: () => ({ snapshot: { apiVersion: 2, generation: "gen-api-1", sessionKey: "sess-api-1", scopeKey: "scope-api-1", sequence: 1, requests: [request, { ...request, requestId: "req-live", tools: [{ ...request.tools[0], toolCallId: "live-call" }] }] }, claim: () => true, close() {} }),
   };
   const events = {
     on: (name: string, handler: (payload: unknown) => void) => { handlers.set(name, handler); return () => handlers.delete(name); },
-    emit: (name: string, payload: unknown) => { if (name === "pi-agy-native:ui-discover:v1") (payload as { accept(api: NativeUiApi): void }).accept(api); },
+    emit: (name: string, payload: unknown) => { if (name === "pi-agy-native:ui-discover:v2") (payload as { accept(api: NativeUiApi): void }).accept(api); },
   };
   mode.sessionManager = { getSessionId: () => "sess-api-1", getBranch: () => [{ type: "message", id: "user-api-1", message: { role: "user" } }, entry] };
   let shutdown!: (event: { reason: string }) => void;
@@ -222,17 +221,17 @@ for (const claimSucceeds of [true, false]) {
     mode.addCustomEntryToChat(entry); // Native rendered before Visor discovers the provider.
     const base = nativeBases[0];
     const request: RequestSnapshot = { requestId: "host-request", boundaryEntryId: "host-boundary", revision: 1, outcome: "completed", phase: "idle", tools: [
-      { toolCallId: "host-tool", order: 0, toolName: "bash", args: {}, status: "completed" },
+      { toolCallId: "host-tool", order: 0, segment: 0, afterContentIndex: -1, toolName: "bash", args: {}, status: "completed" },
     ] };
     let closed = 0; let ready!: (payload: unknown) => void;
     let providerAvailable = false;
-    const api: NativeUiApi = { apiVersion: 1, generation: "host-generation", decodeHistory: () => ({ kind: "supported", request, legacy: false }),
-      connect: () => ({ snapshot: { apiVersion: 1, generation: "host-generation", sessionKey: "host-session", scopeKey: "host-scope", sequence: 1, requests: [request] },
+    const api: NativeUiApi = { apiVersion: 2, generation: "host-generation", decodeHistory: () => ({ kind: "supported", request, legacy: false }),
+      connect: () => ({ snapshot: { apiVersion: 2, generation: "host-generation", sessionKey: "host-session", scopeKey: "host-scope", sequence: 1, requests: [request] },
         claim: () => claimSucceeds, close: () => { closed++; } }),
     };
     let shutdown!: (event: { reason: string }) => void;
     const pi = { on(name: string, handler: typeof shutdown) { if (name === "session_shutdown") shutdown = handler; }, events: {
-      on: (channel: string, listener: (payload: unknown) => void) => { if (channel === "pi-agy-native:ui-ready:v1") ready = listener; return () => {}; },
+      on: (channel: string, listener: (payload: unknown) => void) => { if (channel === "pi-agy-native:ui-ready:v2") ready = listener; return () => {}; },
       emit: (_channel: string, payload: { accept(api: NativeUiApi): void }) => { if (providerAvailable) payload.accept(api); },
     } };
     mode.sessionManager = { getSessionId: () => "host-session", getBranch: () => [{ type: "message", id: "host-boundary", message: { role: "user" } }, entry] };
@@ -243,7 +242,7 @@ for (const claimSucceeds of [true, false]) {
       assert.deepEqual(visibility, [], "legacy fallback leaves native visibility untouched");
       visibility.length = 0; // Isolate claim/rollback writes from the explicit legacy enable above.
       providerAvailable = true;
-      ready({ apiVersion: 1, generation: "host-generation", sessionKey: "host-session", scopeKey: "host-scope" });
+      ready({ apiVersion: 2, generation: "host-generation", sessionKey: "host-session", scopeKey: "host-scope" });
       const controller = groupingForMode(mode)!;
       if (claimSucceeds) {
         assert.equal(chat.children.includes(base), false, "commit removes from chatContainer, not mode.ui");
@@ -278,13 +277,13 @@ test("V4 rollback restores multiple base entries in original index order, not de
   const gap = new Text("gap", 0, 0);
   mode.addCustomEntryToChat(entries[0]); chat.addChild(gap);
   mode.addCustomEntryToChat(entries[1]); mode.addCustomEntryToChat(entries[2]);
-  const api: NativeUiApi = { apiVersion: 1, generation: "ordered-gen",
+  const api: NativeUiApi = { apiVersion: 2, generation: "ordered-gen",
     decodeHistory: (entry) => ({ kind: "supported", legacy: false, request: {
       requestId: `request-${{ a: 3, b: 2, c: 1 }[entry.id as "a" | "b" | "c"]}`, boundaryEntryId: "ordered-user", revision: 1, outcome: "completed", phase: "idle", tools: [
-        { toolCallId: `tool-${entry.id}`, order: 0, toolName: "bash", args: {}, status: "completed" },
+        { toolCallId: `tool-${entry.id}`, order: 0, segment: 0, afterContentIndex: -1, toolName: "bash", args: {}, status: "completed" },
       ],
     } }),
-    connect: () => ({ snapshot: { apiVersion: 1, generation: "ordered-gen", sessionKey: "ordered-session", scopeKey: "ordered-scope", sequence: 0, requests: [] }, claim: () => true, close() {} }),
+    connect: () => ({ snapshot: { apiVersion: 2, generation: "ordered-gen", sessionKey: "ordered-session", scopeKey: "ordered-scope", sequence: 0, requests: [] }, claim: () => true, close() {} }),
   };
   // Request IDs sort in reverse branch order, including for adjacent base rows.
   mode.sessionManager = { getSessionId: () => "ordered-session", getBranch: () => [{ type: "message", id: "ordered-user", message: { role: "user" } }, ...entries] };
@@ -375,8 +374,8 @@ test("tasks: the Run's own TaskCreate/TaskUpdate result shows as tasks X/Y on ro
   assert.deepEqual(group.tasksForTest(), { done: 1, total: 2 }, "a deleted task is not counted");
   controller.beforeMessage(resultMsg([{ status: "completed" }, { status: "completed" }, { status: "pending" }]) as never);
   assert.deepEqual(group.tasksForTest(), { done: 2, total: 3 }, "the latest board replaces the previous one");
-  const row2 = plain(group.render(100)).split("\n")[1];
-  assert.match(row2, /tasks 2\/3/);
+  const header = plain(group.render(100)).split("\n")[0];
+  assert.match(header, /tasks 2\/3/);
   controller.finish();
   grouping.dispose();
 });

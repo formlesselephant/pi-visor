@@ -103,7 +103,7 @@ for (const [kind, label] of [["confirm", "Waiting for permission"], ["select", "
     const h = harness(), turn = h.setup();
     try {
       turn.emit("agent_start"); turn.emit("ui_prompt_start", { kind });
-      for (const hidden of [0, 12]) compare(h.mode.editor, new RegExp(`${label}$`), 180, hidden);
+      for (const hidden of [0, 12]) compare(h.mode.editor, new RegExp(`${label} · 0s$`), 180, hidden);
       turn.emit("ui_prompt_end"); turn.respond(); turn.emit("ui_prompt_start", { kind }); t.mock.timers.tick(1500);
       for (const hidden of [0, 12]) compare(h.mode.editor, new RegExp(`${label} · 1s$`), 180, hidden);
     } finally { turn.close(); h.mode.clearStatusIndicator(); }
@@ -288,7 +288,7 @@ test("native /tree: retry-finished clears only retry; tree finally clears summar
       let finish!: (result: { cancelled: boolean }) => void;
       const pending = new Promise<{ cancelled: boolean }>((resolve) => { finish = resolve; });
       h.mode.session.navigateTree = () => pending;
-      h.mode.sessionManager = { getLeafId: () => "leaf", getTree: () => [{ entry: { type: "message", id: "ancestor", parentId: null, message: { role: "user", content: "fixture" } }, children: [] }] };
+      h.mode.sessionManager = { getLeafId: () => "leaf", getEntry: () => undefined, getTree: () => [{ entry: { type: "message", id: "ancestor", parentId: null, message: { role: "user", content: "fixture" } }, children: [] }] };
       h.mode.showExtensionSelector = async () => "Summarize";
       h.mode.showStatus = () => {};
       let select!: (id: string) => Promise<void>;
