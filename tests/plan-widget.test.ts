@@ -64,18 +64,20 @@ test("all 5 step statuses use exact glyphs and semantic theme colors", () => {
 
   const widget = new PlanWidgetComponent(store, () => taggedTheme, () => {});
   // Use a wide width so pseudo-tags like `<fg:dim>` (non-zero printable width) never trigger artificial wrapping.
-  const lines = widget.render(240);
-  // 1 header + 5 steps (no Collapse footer, no trailing blank line)
-  assert.equal(lines.length, 6);
-  assert.match(lines[0], /<fg:accent>▾<\/fg:accent> <fg:text><b>Plan<\/b><\/fg:text><fg:muted> · <\/fg:muted><fg:muted>1\/4<\/fg:muted><fg:muted> · <\/fg:muted><fg:error>1 failed<\/fg:error>/);
-  assert.match(lines[1], /<fg:borderMuted>│<\/fg:borderMuted> <fg:dim>●<\/fg:dim> <fg:dim>Done step<\/fg:dim>/);
-  assert.match(lines[2], /<fg:borderMuted>│<\/fg:borderMuted> <fg:text>●<\/fg:text> <fg:text><b>Active step<\/b><\/fg:text>/);
-  assert.match(lines[3], /<fg:borderMuted>│<\/fg:borderMuted> <fg:dim>○<\/fg:dim> <fg:muted>Todo step<\/fg:muted>/);
-  assert.match(lines[4], /<fg:borderMuted>│<\/fg:borderMuted> <fg:error>✗<\/fg:error> <fg:error>Broken step<\/fg:error>/);
-  assert.match(lines[5], /<fg:borderMuted>│<\/fg:borderMuted> <fg:dim>–<\/fg:dim> <fg:dim>Skipped step<\/fg:dim>/);
+  const lines = widget.render(300);
+  // 1 top border + 5 steps + 1 bottom border (transparent box, no bg fill)
+  assert.equal(lines.length, 7);
+  for (const line of lines) assert.equal(line.includes("<bg:"), false, "must not apply background fill");
+  assert.match(lines[0], /^<fg:borderMuted>╭<\/fg:borderMuted> <fg:accent>▾<\/fg:accent> <fg:text><b>Plan<\/b><\/fg:text> <fg:borderMuted>─+<\/fg:borderMuted> <fg:muted>1\/4<\/fg:muted><fg:muted> · <\/fg:muted><fg:error>1 failed<\/fg:error> <fg:borderMuted>╮<\/fg:borderMuted>$/);
+  assert.match(lines[1], /^<fg:borderMuted>│<\/fg:borderMuted> <fg:dim>●<\/fg:dim> <fg:dim>Done step<\/fg:dim>\s+ <fg:borderMuted>│<\/fg:borderMuted>$/);
+  assert.match(lines[2], /^<fg:borderMuted>│<\/fg:borderMuted> <fg:text>●<\/fg:text> <fg:text><b>Active step<\/b><\/fg:text>\s+ <fg:borderMuted>│<\/fg:borderMuted>$/);
+  assert.match(lines[3], /^<fg:borderMuted>│<\/fg:borderMuted> <fg:dim>○<\/fg:dim> <fg:muted>Todo step<\/fg:muted>\s+ <fg:borderMuted>│<\/fg:borderMuted>$/);
+  assert.match(lines[4], /^<fg:borderMuted>│<\/fg:borderMuted> <fg:error>✗<\/fg:error> <fg:error>Broken step<\/fg:error>\s+ <fg:borderMuted>│<\/fg:borderMuted>$/);
+  assert.match(lines[5], /^<fg:borderMuted>│<\/fg:borderMuted> <fg:dim>–<\/fg:dim> <fg:dim>Skipped step<\/fg:dim>\s+ <fg:borderMuted>│<\/fg:borderMuted>$/);
+  assert.match(lines[6], /^<fg:borderMuted>╰─+╯<\/fg:borderMuted>$/);
 });
 
-test("expanded and collapsed states keep exact column alignment with no right border", () => {
+test("expanded rounded transparent box and collapsed single borderless line keep exact column alignment", () => {
   const store = new PlanStore();
   store.apply({
     steps: [
@@ -85,20 +87,22 @@ test("expanded and collapsed states keep exact column alignment with no right bo
   });
   const widget = new PlanWidgetComponent(store, () => plainTheme, () => {});
   const expanded = widget.render(48);
-  assert.equal(expanded.length, 3);
-  assert.equal(expanded[0].indexOf("▾"), 0);
-  assert.equal(expanded[0].indexOf("Plan"), 2);
+  assert.equal(expanded.length, 4);
+  assert.equal(expanded[0].startsWith("╭ ▾ Plan "), true);
+  assert.equal(expanded[0].endsWith(" 1/2 ╮"), true);
+  assert.equal(expanded[0].indexOf("▾"), 2);
+  assert.equal(expanded[0].indexOf("Plan"), 4);
   assert.equal(expanded[1].indexOf("│"), 0);
   assert.equal(expanded[1].indexOf("●"), 2);
+  assert.equal(expanded[1].indexOf("核交稿凭据"), 4);
+  assert.equal(expanded[1].endsWith(" │"), true);
   assert.equal(expanded[2].indexOf("│"), 0);
+  assert.equal(expanded[2].indexOf("●"), 2);
+  assert.equal(expanded[2].indexOf("逐条核实"), 4);
+  assert.equal(expanded[2].endsWith(" │"), true);
+  assert.equal(expanded[3], `╰${"─".repeat(46)}╯`);
   for (let i = 0; i < expanded.length; i++) {
     assert.equal(visibleWidth(expanded[i]), 48);
-    assert.equal(expanded[i].endsWith("  "), true, `row ${i} must keep 2-col right margin`);
-    assert.equal(expanded[i].includes("╮"), false);
-    assert.equal(expanded[i].includes("╯"), false);
-    assert.equal(expanded[i].includes("┘"), false);
-    assert.equal(expanded[i].includes("┐"), false);
-    assert.equal(expanded[i].trimEnd().endsWith("│"), false);
   }
 
   store.collapse();
@@ -106,6 +110,11 @@ test("expanded and collapsed states keep exact column alignment with no right bo
   assert.equal(collapsed.length, 1);
   assert.equal(collapsed[0].indexOf("▸"), 0);
   assert.equal(collapsed[0].indexOf("Plan"), 2);
+  assert.match(collapsed[0], /^▸ Plan · 1\/2\s+$/);
+  assert.equal(visibleWidth(collapsed[0]), 48);
+  for (const ch of ["╭", "╮", "╰", "╯", "│", "─"]) {
+    assert.equal(collapsed[0].includes(ch), false, `collapsed line must not contain ${ch}`);
+  }
 });
 
 test("narrow terminals and CJK wrap multi-line without truncation", () => {
@@ -116,25 +125,32 @@ test("narrow terminals and CJK wrap multi-line without truncation", () => {
     steps: [{ title: longStep, status: "in_progress" }],
   });
   const widget = new PlanWidgetComponent(store, () => plainTheme, () => {});
-  const width = 20;
+  const width = 24;
   const lines = widget.render(width);
-  assert.ok(lines.length >= 3, "expected wrapped step lines on narrow terminal");
+  assert.ok(lines.length >= 4, "expected top border + wrapped step lines + bottom border on narrow terminal");
   for (const [idx, line] of lines.entries()) {
-    assert.ok(visibleWidth(line) <= width, `line width ${visibleWidth(line)} exceeds ${width}: "${line}"`);
-    if (idx > 0) assert.equal(line.includes("…"), false, "step lines must wrap instead of truncating");
+    assert.equal(visibleWidth(line), width, `line ${idx} width ${visibleWidth(line)} != ${width}: "${line}"`);
+    if (idx > 0 && idx < lines.length - 1) {
+      assert.equal(line.includes("…"), false, "step lines must wrap instead of truncating");
+    }
   }
-  const headerWrappedEnd = lines.findIndex((line, idx) => idx > 0 && line.includes("●"));
-  assert.equal(headerWrappedEnd, 1, "subtitle truncates to fit one line while keeping Plan and 0/1");
-  assert.match(lines[0], /^▾ Plan · 验… · 0\/1/);
-  const bodyJoined = lines
-    .slice(headerWrappedEnd)
-    .map((line) => stripTerminalSequences(line).replace(/^│   /, "").replace(/^│ ● /, "").trim())
+  assert.match(lines[0], /^╭ ▾ Plan.* 0\/1 ╮$/);
+  assert.equal(lines[lines.length - 1], `╰${"─".repeat(width - 2)}╯`);
+  const stepLines = lines.slice(1, -1);
+  const bodyJoined = stepLines
+    .map((line) =>
+      stripTerminalSequences(line)
+        .replace(/^│   /, "")
+        .replace(/^│ ● /, "")
+        .replace(/ │$/, "")
+        .trim(),
+    )
     .join("");
   assert.equal(bodyJoined, longStep);
-  // Every wrapped step continuation line keeps the left guide at col 0 and aligns text at col 4.
-  for (let i = headerWrappedEnd; i < lines.length; i++) {
-    assert.equal(lines[i].indexOf("│"), 0);
-    if (i > headerWrappedEnd) assert.equal(lines[i].startsWith("│   "), true);
+  // Every wrapped step line keeps box borders at col 0 / width-1 and aligns text at col 4.
+  for (let i = 0; i < stepLines.length; i++) {
+    assert.equal(stepLines[i].startsWith(i === 0 ? "│ ● " : "│   "), true);
+    assert.equal(stepLines[i].endsWith(" │"), true);
   }
 });
 
@@ -168,7 +184,7 @@ test("settlement auto-collapses clean runs, keeps failed open, and marks aborted
   });
   store.settle(false);
   assert.equal(store.state!.expanded, true);
-  assert.match(widget.render(48)[0], /^▾ Plan · 1\/2 · paused\s+$/);
+  assert.match(widget.render(48)[0], /^╭ ▾ Plan ─+ 1\/2 · paused ╮$/);
 
   // Manual collapse is respected when settling as paused
   store.apply({
@@ -191,7 +207,7 @@ test("settlement auto-collapses clean runs, keeps failed open, and marks aborted
   });
   store.settle(false);
   assert.equal(store.state!.expanded, true);
-  assert.match(widget.render(48)[0], /^▾ Plan · 1\/2 · 1 failed\s+$/);
+  assert.match(widget.render(48)[0], /^╭ ▾ Plan ─+ 1\/2 · 1 failed ╮$/);
 
   // Active plan survives user message (steering / follow-up)
   store.apply({
@@ -213,10 +229,10 @@ test("settlement auto-collapses clean runs, keeps failed open, and marks aborted
 
   // All-skipped plan shows 0/0
   store.apply({ steps: [{ title: "Skip me", status: "skipped" }] });
-  assert.match(widget.render(48)[0], /^▾ Plan · 0\/0\s+$/);
+  assert.match(widget.render(48)[0], /^╭ ▾ Plan ─+ 0\/0 ╮$/);
 });
 
-test("mouse clicks toggle header and step text rows, and ignore side margins and right clicks", () => {
+test("mouse clicks toggle anywhere inside the rendered plan area and ignore right clicks and out-of-bounds", () => {
   const store = new PlanStore();
   store.apply({
     steps: [
@@ -227,34 +243,41 @@ test("mouse clicks toggle header and step text rows, and ignore side margins and
   let renders = 0;
   const widget = new PlanWidgetComponent(store, () => plainTheme, () => { renders++; });
   const lines = widget.render(40);
-  const height = lines.length; // 3 (header + 2 steps)
+  const height = lines.length; // 4 (top border + 2 steps + bottom border)
+  assert.equal(height, 4);
 
-  // Right 2-col margin ignored on both header and body rows
-  assert.equal(widget.handleMouse(clickAt(38, 0, 40, height)), undefined);
-  assert.equal(widget.handleMouse(clickAt(39, 1, 40, height)), undefined);
-  // Right button ignored on both header and body rows
+  // Right clicks and out-of-bounds clicks are ignored
   assert.equal(widget.handleMouse(clickAt(2, 0, 40, height, "right")), undefined);
   assert.equal(widget.handleMouse(clickAt(4, 1, 40, height, "right")), undefined);
+  assert.equal(widget.handleMouse(clickAt(40, 0, 40, height)), undefined);
+  assert.equal(widget.handleMouse(clickAt(0, height, 40, height)), undefined);
   assert.equal(renders, 0);
 
-  // Clicking a step text row (row 1) toggles collapse
-  const bodyCollapseHit = widget.handleMouse(clickAt(4, 1, 40, height));
-  assert.equal(bodyCollapseHit?.handled, true);
+  // Clicking the right edge of the top border collapses
+  assert.equal(widget.handleMouse(clickAt(39, 0, 40, height))?.handled, true);
   assert.equal(store.state!.expanded, false);
   assert.equal(renders, 1);
 
-  // Clicking header row (row 0, including col 0 aligned with RunGroup) re-expands
+  // Clicking anywhere on the collapsed row (including col 0 and right edge) re-expands
   const collapsedHeight = widget.render(40).length;
-  const expandHit = widget.handleMouse(clickAt(0, 0, 40, collapsedHeight));
-  assert.equal(expandHit?.handled, true);
+  assert.equal(collapsedHeight, 1);
+  assert.equal(widget.handleMouse(clickAt(39, 0, 40, collapsedHeight))?.handled, true);
   assert.equal(store.state!.expanded, true);
   assert.equal(renders, 2);
 
-  // Clicking second step row (row 2) also collapses
+  // Clicking a step row (row 1) collapses
   const reExpandedHeight = widget.render(40).length;
-  assert.equal(widget.handleMouse(clickAt(6, 2, 40, reExpandedHeight))?.handled, true);
+  assert.equal(widget.handleMouse(clickAt(4, 1, 40, reExpandedHeight))?.handled, true);
   assert.equal(store.state!.expanded, false);
   assert.equal(renders, 3);
+
+  // Clicking col 0 on collapsed row re-expands, then clicking the bottom border (row 3) collapses
+  assert.equal(widget.handleMouse(clickAt(0, 0, 40, widget.render(40).length))?.handled, true);
+  assert.equal(store.state!.expanded, true);
+  assert.equal(renders, 4);
+  assert.equal(widget.handleMouse(clickAt(20, 3, 40, widget.render(40).length))?.handled, true);
+  assert.equal(store.state!.expanded, false);
+  assert.equal(renders, 5);
 });
 
 test("invalid payloads are rejected without corrupting existing state", () => {
@@ -383,28 +406,36 @@ test("PlanWidget wires tool, EventBus, widget lifecycle, and dispose cleanly", a
 test("Plan prefix stays fixed and strips leading Plan with CJK/ASCII separators safely", () => {
   const store = new PlanStore();
   const widget = new PlanWidgetComponent(store, () => plainTheme, () => {});
-  const cases: Array<[string, string]> = [
-    ["", "▾ Plan · 0/1"],
-    ["   ", "▾ Plan · 0/1"],
-    ["Plan", "▾ Plan · 0/1"],
-    ["plan: ", "▾ Plan · 0/1"],
-    ["Plan: Head 字段对照", "▾ Plan · Head 字段对照 · 0/1"],
-    ["Plan：中文冒号", "▾ Plan · 中文冒号 · 0/1"],
-    ["Plan · 中间点", "▾ Plan · 中间点 · 0/1"],
-    ["Plan — 破折号", "▾ Plan · 破折号 · 0/1"],
-    ["Plan｜竖线", "▾ Plan · 竖线 · 0/1"],
-    ["Plan，逗号", "▾ Plan · 逗号 · 0/1"],
-    ["Plan、顿号", "▾ Plan · 顿号 · 0/1"],
-    ["Plan 已恢复", "▾ Plan · 已恢复 · 0/1"],
-    ["Plan已恢复", "▾ Plan · 已恢复 · 0/1"],
-    ["：无前缀符号", "▾ Plan · 无前缀符号 · 0/1"],
-    ["Plan: Plan · 重复前缀", "▾ Plan · 重复前缀 · 0/1"],
-    ["Planning release", "▾ Plan · Planning release · 0/1"],
-    ["Release", "▾ Plan · Release · 0/1"],
+  const cases: Array<[string, string | undefined]> = [
+    ["", undefined],
+    ["   ", undefined],
+    ["Plan", undefined],
+    ["plan: ", undefined],
+    ["Plan: Head 字段对照", "Head 字段对照"],
+    ["Plan：中文冒号", "中文冒号"],
+    ["Plan · 中间点", "中间点"],
+    ["Plan — 破折号", "破折号"],
+    ["Plan｜竖线", "竖线"],
+    ["Plan，逗号", "逗号"],
+    ["Plan、顿号", "顿号"],
+    ["Plan 已恢复", "已恢复"],
+    ["Plan已恢复", "已恢复"],
+    ["：无前缀符号", "无前缀符号"],
+    ["Plan: Plan · 重复前缀", "重复前缀"],
+    ["Planning release", "Planning release"],
+    ["Release", "Release"],
   ];
-  for (const [title, expected] of cases) {
+  for (const [title, expectedSub] of cases) {
     assert.equal(store.apply({ title, steps: [{ title: "Step", status: "pending" }] }).ok, true);
-    assert.equal(widget.render(80)[0].trimEnd(), expected, `input title: ${JSON.stringify(title)}`);
+    const expandedTop = widget.render(80)[0];
+    const expectedLeft = expectedSub ? `╭ ▾ Plan · ${expectedSub} ` : "╭ ▾ Plan ";
+    assert.equal(expandedTop.startsWith(expectedLeft), true, `expanded input title: ${JSON.stringify(title)} => ${expandedTop}`);
+    assert.equal(expandedTop.endsWith(" 0/1 ╮"), true, `expanded input title: ${JSON.stringify(title)} => ${expandedTop}`);
+
+    store.collapse();
+    const collapsedLine = widget.render(80)[0].trimEnd();
+    const expectedCollapsed = expectedSub ? `▸ Plan · ${expectedSub} · 0/1` : "▸ Plan · 0/1";
+    assert.equal(collapsedLine, expectedCollapsed, `collapsed input title: ${JSON.stringify(title)}`);
   }
 
   // Full subtitle is preserved in store and expands dynamically as terminal width grows.
@@ -412,20 +443,23 @@ test("Plan prefix stays fixed and strips leading Plan with CJK/ASCII separators 
   store.apply({ title: "Plan：" + longCjk, steps: [{ title: "Step", status: "pending" }] });
   assert.equal(store.state!.title, longCjk);
   const narrow = widget.render(40);
-  assert.equal(narrow.length, 2, "truncated header stays on a single row at width 40");
-  assert.ok(narrow[0].includes("… · 0/1"));
-  assert.ok(visibleWidth(narrow[0]) <= 40);
-  const wide = widget.render(100);
-  assert.equal(wide.length, 2, "full subtitle stays on a single row at width 100");
-  assert.equal(wide[0].trimEnd(), `▾ Plan · ${longCjk} · 0/1`);
+  assert.equal(narrow.length, 3, "truncated top border stays on a single row at width 40");
+  assert.match(narrow[0], /^╭ ▾ Plan · .+… ─+ 0\/1 ╮$/);
+  assert.equal(visibleWidth(narrow[0]), 40);
+  const wide = widget.render(110);
+  assert.equal(wide.length, 3, "full subtitle stays on a single row at width 110");
+  assert.equal(wide[0].startsWith(`╭ ▾ Plan · ${longCjk} `), true);
+  assert.equal(wide[0].endsWith(" 0/1 ╮"), true);
+  assert.equal(visibleWidth(wide[0]), 110);
 
   const longAscii = "abcdefghijklmnopqrstuvwxyz0123456789".repeat(2);
   store.apply({ title: longAscii, steps: [{ title: "Step", status: "pending" }] });
-  const midHeader = widget.render(60)[0].trimEnd();
-  const wideHeader = widget.render(100)[0].trimEnd();
-  assert.ok(midHeader.includes("… · 0/1"));
-  assert.ok(wideHeader.includes(longAscii));
-  assert.ok(visibleWidth(wideHeader) > visibleWidth(midHeader));
+  const midHeader = widget.render(60)[0];
+  const wideHeader = widget.render(100)[0];
+  assert.match(midHeader, /^╭ ▾ Plan · .+… ─+ 0\/1 ╮$/);
+  assert.equal(wideHeader.includes(longAscii), true);
+  assert.equal(visibleWidth(midHeader), 60);
+  assert.equal(visibleWidth(wideHeader), 100);
 });
 
 test("toolArgSummary formats visor_plan concisely", () => {

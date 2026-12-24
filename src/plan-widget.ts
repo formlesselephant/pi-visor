@@ -290,10 +290,9 @@ function styleStep(t: RunTheme, step: PlanStep): { glyph: string; text: string }
   }
 }
 
-function buildHeaderBody(t: RunTheme, state: PlanState, maxWidth: number): string {
+function buildStatusSummary(t: RunTheme, state: PlanState): string {
   const stats = planStats(state.steps);
   const sep = t.fg("muted", " · ");
-  const sepWidth = 3;
   const suffixParts: string[] = [];
   if (state.outcome === "completed" && stats.failed === 0 && stats.completed === stats.total) {
     suffixParts.push(t.fg("muted", `${stats.completed}/${stats.total} completed`));
@@ -305,30 +304,83 @@ function buildHeaderBody(t: RunTheme, state: PlanState, maxWidth: number): strin
       suffixParts.push(t.fg("muted", "paused"));
     }
   }
-  const suffixPlainWidth = suffixParts.reduce((sum, part, idx) => sum + visibleWidth(stripTerminalSequences(part)) + (idx ? sepWidth : 0), 0);
+  return suffixParts.join(sep);
+}
 
-  const parts: string[] = [t.fg("text", t.bold("Plan"))];
-  if (state.title && state.title !== "Plan") {
-    const planWidth = visibleWidth("Plan");
-    // Reserve space for "Plan", both " · " separators, and the progress/status suffix.
-    const room = maxWidth - planWidth - sepWidth - sepWidth - suffixPlainWidth;
-    if (room >= visibleWidth(state.title)) {
-      parts.push(t.fg("text", state.title));
-    } else if (room >= 2) {
-      const fitted = stripTerminalSequences(truncateToWidth(state.title, room, "…")).trimEnd();
-      if (fitted) parts.push(t.fg("text", fitted));
-    }
+function fitSubtitle(title: string, room: number): string | undefined {
+  if (!title || title === "Plan") return undefined;
+  if (room >= visibleWidth(title)) return title;
+  if (room >= 2) {
+    const fitted = stripTerminalSequences(truncateToWidth(title, room, "…")).trimEnd();
+    if (fitted) return fitted;
   }
-  parts.push(...suffixParts);
+  return undefined;
+}
+
+function buildCollapsedHeaderBody(t: RunTheme, state: PlanState, maxWidth: number): string {
+  const sep = t.fg("muted", " · ");
+  const sepWidth = visibleWidth(sep);
+  const statusStr = buildStatusSummary(t, state);
+  const statusWidth = visibleWidth(statusStr);
+  const planStr = t.fg("text", t.bold("Plan"));
+  const planWidth = visibleWidth(planStr);
+
+  const parts: string[] = [planStr];
+  const room = maxWidth - planWidth - sepWidth - sepWidth - statusWidth;
+  const sub = fitSubtitle(state.title, room);
+  if (sub) parts.push(t.fg("text", sub));
+  parts.push(statusStr);
   return parts.join(sep);
 }
 
+function buildExpandedTopBorder(t: RunTheme, state: PlanState, width: number): string {
+  const border = (s: string) => t.fg("borderMuted", s);
+  const sep = t.fg("muted", " · ");
+  const sepWidth = visibleWidth(sep);
+  const statusStr = buildStatusSummary(t, state);
+  const leftBase = `${border("╭")} ${t.fg("accent", "▾")} ${t.fg("text", t.bold("Plan"))}`;
+  const rightStr = `${statusStr} ${border("╮")}`;
+  const leftBaseWidth = visibleWidth(leftBase);
+  const rightWidth = visibleWidth(rightStr);
+
+  // Reserve 3 columns for `" ─ "` between left title and right status.
+  const subRoom = width - leftBaseWidth - rightWidth - 3 - sepWidth;
+  const sub = fitSubtitle(state.title, subRoom);
+  const leftStr = sub ? `${leftBase}${sep}${t.fg("text", sub)}` : leftBase;
+  const leftWidth = visibleWidth(leftStr);
+
+  const fill = width - leftWidth - rightWidth - 2;
+  if (fill >= 1) {
+    return `${leftStr} ${border("─".repeat(fill))} ${rightStr}`;
+  }
+  const gap = width - leftWidth - rightWidth;
+  if (gap >= 1) {
+    return `${leftStr}${" ".repeat(gap)}${rightStr}`;
+  }
+  // Ultra-narrow fallback: keep the rounded corners and truncate interior cleanly.
+  const inner = Math.max(1, width - 4);
+  const compact = truncateToWidth(`${t.fg("accent", "▾")} ${t.fg("text", t.bold("Plan"))} ${statusStr}`, inner, "…");
+  return padRightNoTruncate(`${border("╭")} ${compact} ${border("╮")}`, width);
+}
+
+function buildBoxRow(t: RunTheme, leftPrefix: string, text: string, width: number): string {
+  const border = t.fg("borderMuted", "│");
+  const rightPad = width >= 6 ? " " : "";
+  const rightChrome = `${rightPad}${border}`;
+  const rightWidth = visibleWidth(rightChrome);
+  const bodyMax = Math.max(0, width - rightWidth);
+  const content = padRightNoTruncate(leftPrefix + text, bodyMax);
+  return padRightNoTruncate(content + rightChrome, width);
+}
+
 /**
- * Borderless left-guide plan widget rendered directly above the Pi editor border.
- * - Aligns flush with RunGroup: `▾`, `▸`, and `│` at column 0; `Plan` and status glyphs at column 2.
- * - Keeps a 2-column right margin, with no closed right border, corners, or bottom Collapse row.
- * - Narrow terminals wrap multi-line with `wrapTextWithAnsi` (never truncate).
- * - Sits directly on top of the Pi editor's horizontal top border (no trailing blank row).
+ * Collapsible transparent plan widget rendered directly above the Pi editor border.
+ * - Expanded: rounded thin-border transparent box (`╭ ▾ Plan · title ─── 0/5 ╮`,
+ *   `│ ● Step │`, `╰────────╯`) with no background fill; `▾` and step glyphs align at col 2
+ *   (matching Pi's editor cursor and Thought/Run dots), and `Plan` + step text align at col 4.
+ * - Collapsed: single clean borderless line (`▸ Plan · title · 0/5`) with `▸` at col 0,
+ *   aligned with RunGroup and ThoughtGroup and avoiding an extra horizontal rule above the editor.
+ * - Clicking anywhere inside the rendered widget toggles expand/collapse.
  */
 export class PlanWidgetComponent implements Component {
   private layoutWidth = 0;
@@ -380,40 +432,46 @@ export class PlanWidgetComponent implements Component {
 
     const w = Math.max(1, Math.floor(width));
     this.layoutWidth = w;
-    const leftIndent = INDENT;
-    const rightPad = w > leftIndent + RIGHT_PAD + 1 ? RIGHT_PAD : 0;
-    const innerWidth = Math.max(1, w - leftIndent - rightPad);
-    this.hitMinX = leftIndent;
-    this.hitMaxX = w - rightPad;
+    this.hitMinX = 0;
+    this.hitMaxX = w;
 
     const t = this.theme();
-    const indent = " ".repeat(leftIndent);
-    const guide = t.fg("borderMuted", "│");
     const lines: string[] = [];
 
-    // Header (arrow at col 0, title text at col 2; wrapped continuations align at col 2)
-    const arrow = state.expanded ? "▾" : "▸";
-    const headerFirstPrefix = `${indent}${t.fg("accent", arrow)} `;
-    const headerContPrefix = state.expanded ? `${indent}${guide} ` : `${indent}  `;
-    const headerWrapWidth = Math.max(1, innerWidth - 2);
-    const headerLines = wrapTextWithAnsi(buildHeaderBody(t, state, headerWrapWidth), headerWrapWidth);
-    headerLines.forEach((seg, idx) => {
-      lines.push(padRightNoTruncate((idx === 0 ? headerFirstPrefix : headerContPrefix) + seg, w));
-    });
-
-    if (state.expanded) {
-      // Step rows (`│ <glyph> <title>`, continuations `│   <text>`)
-      const stepContPrefix = `${indent}${guide}   `;
-      const stepWrapWidth = Math.max(1, innerWidth - 4);
-      for (const step of state.steps) {
-        const styled = styleStep(t, step);
-        const stepFirstPrefix = `${indent}${guide} ${styled.glyph} `;
-        const wrapped = wrapTextWithAnsi(styled.text, stepWrapWidth);
-        wrapped.forEach((seg, idx) => {
-          lines.push(padRightNoTruncate((idx === 0 ? stepFirstPrefix : stepContPrefix) + seg, w));
-        });
-      }
+    if (!state.expanded) {
+      // Collapsed: single clean borderless line aligned with RunGroup / ThoughtGroup (col 0).
+      const rightPad = w > INDENT + RIGHT_PAD + 1 ? RIGHT_PAD : 0;
+      const innerWidth = Math.max(1, w - rightPad);
+      const prefix = `${t.fg("accent", "▸")} `;
+      const bodyWidth = Math.max(1, innerWidth - visibleWidth(prefix));
+      const body = buildCollapsedHeaderBody(t, state, bodyWidth);
+      const wrapped = wrapTextWithAnsi(body, bodyWidth);
+      wrapped.forEach((seg, idx) => {
+        lines.push(padRightNoTruncate((idx === 0 ? prefix : "  ") + seg, w));
+      });
+      this.rowCount = lines.length;
+      return lines;
     }
+
+    // Expanded: rounded thin-border transparent box with no background fill.
+    lines.push(buildExpandedTopBorder(t, state, w));
+
+    const border = t.fg("borderMuted", "│");
+    const leftPad = w >= 6 ? " " : "";
+    const stepWrapWidth = Math.max(1, w - (w >= 6 ? 6 : 4));
+    const stepContPrefix = `${border}${leftPad}  `;
+    for (const step of state.steps) {
+      const styled = styleStep(t, step);
+      const stepFirstPrefix = `${border}${leftPad}${styled.glyph} `;
+      const wrapped = wrapTextWithAnsi(styled.text, stepWrapWidth);
+      wrapped.forEach((seg, idx) => {
+        lines.push(buildBoxRow(t, idx === 0 ? stepFirstPrefix : stepContPrefix, seg, w));
+      });
+    }
+
+    const bottomCornersWidth = visibleWidth(t.fg("borderMuted", "╰╯"));
+    const bottomFill = Math.max(0, w - bottomCornersWidth);
+    lines.push(padRightNoTruncate(t.fg("borderMuted", `╰${"─".repeat(bottomFill)}╯`), w));
 
     this.rowCount = lines.length;
     return lines;
