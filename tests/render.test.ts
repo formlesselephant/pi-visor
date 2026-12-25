@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { before, test } from "node:test";
 import * as Pi from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
-import { EXCLUDED, ownsTool, PASSTHROUGH } from "../src/tool-display.js";
+import { EXCLUDED, ownsTool, PASSTHROUGH, setGroupedToolPresentation } from "../src/tool-display.js";
 
 Pi.initTheme();
 
@@ -282,4 +282,30 @@ test("duration freezes when the result settles", async () => {
   await new Promise((r) => setTimeout(r, 1100));
   c.setExpanded(true);
   assert.equal(timing(c.render(WIDTH)), first, "duration drifted on re-render");
+});
+
+test("grouped partial tool output keeps refreshing elapsed time on repaint until settled", (t) => {
+  let now = 1_800_000_000_000;
+  t.mock.method(Date, "now", () => now);
+  const c = component("bash", { command: "sleep 10" }, null, process.cwd(), false);
+  setGroupedToolPresentation(c, {});
+  c.markExecutionStarted();
+  now += 2000;
+  c.updateResult({ content: [{ type: "text", text: "step 1" }], isError: false }, true);
+  assert.equal(footerOf(content(c)).trim(), "running · 2s");
+
+  // Repaint without any click or new output chunk must still advance the clock.
+  now += 3000;
+  assert.equal(footerOf(content(c)).trim(), "running · 5s");
+
+  // Expanded partial output also advances on repaint.
+  c.setExpanded(true);
+  now += 4000;
+  assert.equal(footerOf(content(c)).trim(), "running · 9s");
+
+  // Once settled, elapsed duration freezes and no longer drifts on later repaints.
+  c.updateResult({ content: [{ type: "text", text: "step 1\ndone" }], isError: false }, false);
+  assert.equal(footerOf(content(c)).trim(), "2 lines · 9s");
+  now += 10000;
+  assert.equal(footerOf(content(c)).trim(), "2 lines · 9s");
 });

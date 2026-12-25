@@ -62,14 +62,17 @@ function groupedResult(
 ): Component {
   const expanded = !!(options as { expanded?: boolean })?.expanded;
   const ctx = context as { isError?: boolean; isPartial?: boolean };
+  const isPartial = Boolean(ctx?.isPartial || (options as { isPartial?: boolean })?.isPartial);
   const isError = Boolean(ctx?.isError && !presentation.stopped);
   // Freeze live duration at the settled renderer invocation, not a later draw.
-  const settledFooter = groupFooter(result, context, theme, presentation);
+  // Partial/streaming results stay dynamic so repaint ticks advance the elapsed clock.
+  const settledFooter = isPartial ? undefined : groupFooter(result, context, theme, presentation);
   return {
     render(width) {
+      const footerLine = settledFooter ?? groupFooter(result, context, theme, presentation);
       if (!expanded) {
         presentation.errorTruncated = false;
-        return wrapTextWithAnsi(settledFooter, width);
+        return wrapTextWithAnsi(footerLine, width);
       }
       const bodyWidth = Math.max(1, width - BODY_INDENT.length);
       const lines = body(bodyWidth, isError);
@@ -82,7 +85,7 @@ function groupedResult(
         return [...wrapTextWithAnsi(footer, width), ...indentBody(tail)];
       }
       presentation.errorTruncated = false;
-      return [...wrapTextWithAnsi(settledFooter, width), ...indentBody(lines)];
+      return [...wrapTextWithAnsi(footerLine, width), ...indentBody(lines)];
     },
     invalidate() {},
   };
