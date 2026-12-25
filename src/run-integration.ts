@@ -1,7 +1,7 @@
 import { CustomEditor, InteractiveMode, ToolExecutionComponent, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences, Text, visibleWidth, type Component } from "@earendil-works/pi-tui";
 import { RunGroup } from "./run-group.js";
-import { StatusGroup, isLongStatusMessage } from "./status-group.js";
+import { StatusGroup, isLongStatusMessage, type NoticeKind } from "./status-group.js";
 import { ThoughtGroup, extractThoughtLines } from "./thought-group.js";
 import { ThoughtGrouping } from "./thought-grouping.js";
 import { TopLevelSpacing, agySlot } from "./top-level-spacing.js";
@@ -129,6 +129,7 @@ export class TranscriptGrouping {
   private readonly thoughts: ThoughtGrouping;
   private readonly statusGroups: StatusGroup[] = [];
   private readonly spacing = new TopLevelSpacing();
+  private bypassGroupAdd = 0;
   private activityId?: number;
   private lastActivityMessage?: TranscriptMessage;
   private footerUndo = new Map<string, () => void>();
@@ -272,12 +273,17 @@ export class TranscriptGrouping {
       this.observeTool(component, id);
       return;
     }
-    if (this.current?.acceptsRows) {
+    if (this.bypassGroupAdd === 0 && this.current?.acceptsRows) {
       this.current.group.addRow(component);
       this.owners.set(component, this.current);
     } else {
       this.original.addChild.call(this.chat, component);
     }
+  }
+  runAtTopLevel<T>(call: () => T): T {
+    this.bypassGroupAdd++;
+    try { return call(); }
+    finally { this.bypassGroupAdd--; }
   }
   aroundNativeNotice<T>(call: () => T, paddingX: number, status?: () => readonly unknown[], statusGroup?: RunGroup): T {
     const current = this.current;
@@ -528,12 +534,12 @@ export class TranscriptGrouping {
   collapsePendingStatuses(): void {
     for (const group of this.statusGroups) group.setAutoExpanded(false);
   }
-  wrapLongStatus(message: string, spacer: Component | undefined, text: Component | undefined): StatusGroup | undefined {
+  wrapLongStatus(message: string, spacer: Component | undefined, text: Component | undefined, kind: NoticeKind = "status"): StatusGroup | undefined {
     if (!this.active || this.rebuilding || !isLongStatusMessage(message) || !spacer || !text) return undefined;
     const children = this.chat.children;
     const textIdx = children.lastIndexOf(text);
     if (textIdx < 1 || children[textIdx - 1] !== spacer) return undefined;
-    const group = new StatusGroup(message, [spacer, text], this.theme, true);
+    const group = new StatusGroup(message, [spacer, text], this.theme, true, kind);
     Array.prototype.splice.call(children, textIdx - 1, 2, group);
     this.statusGroups.push(group);
     return group;
@@ -1148,6 +1154,7 @@ export class TranscriptGrouping {
     }
     for (const group of visibleStatuses) {
       if (action === "open") group.setManualExpanded(true);
+      else if (action === "errors") group.setManualExpanded(group.kind === "error");
       else group.setManualExpanded(false);
     }
     return visibleRuns.length + visibleThoughts.length + visibleStatuses.length;
@@ -1502,10 +1509,25 @@ export class RunGrouping {
         const original = mode[method];
         const descriptor = Object.getOwnPropertyDescriptor(mode, method);
         if (typeof original !== "function" || !(descriptor ? descriptor.configurable : Object.isExtensible(mode))) continue;
+        const kind: NoticeKind = method === "showError" ? "error" : "warning";
         undo.push(replace(mode, method, function (this: Mutable, ...args: unknown[]) {
-          const call = () => original.apply(this, args);
-          return this === mode && this.chatContainer === noticeChat
-            ? controller.aroundNativeNotice(call, method === "showError" ? mode.outputPad : 1) : call();
+          if (this !== mode || this.chatContainer !== noticeChat) return original.apply(this, args);
+          controller.collapsePendingStatuses();
+          const beforeLen = noticeChat.children.length;
+          const res = controller.runAtTopLevel(() => original.apply(this, args));
+          if (noticeChat.children.length === beforeLen + 2) {
+            const spacer = noticeChat.children[beforeLen];
+            const notice = noticeChat.children[beforeLen + 1];
+            const message = args[0];
+            if (isLongStatusMessage(message)) {
+              controller.wrapLongStatus(message, spacer, notice, kind);
+              return res;
+            }
+            const pad = typeof mode.outputPad === "number" ? mode.outputPad : 1;
+            const noticeText = notice as { setPaddingX?: (n: number) => void } | undefined;
+            if (pad > 1 && typeof noticeText?.setPaddingX === "function") noticeText.setPaddingX(pad);
+          }
+          return res;
         }));
       }
       const editor = mode.defaultEditor as Mutable | undefined;
@@ -1693,31 +1715,18 @@ export class RunGrouping {
         }));
       }
       const status = mode.showStatus;
-      const lastStatus = () => [mode.lastStatusSpacer, mode.lastStatusText] as const;
       undo.push(replace(mode, "showStatus", (...args: unknown[]) => {
         controller.collapsePendingStatuses();
-        const tail = controller.logicalTail();
-        if (!(tail instanceof RunGroup)) {
-          const res = controller.aroundNativeNotice(() => status.apply(mode, args), 1, lastStatus);
-          const message = args[0];
-          if (isLongStatusMessage(message)) {
-            controller.wrapLongStatus(message, mode.lastStatusSpacer, mode.lastStatusText);
-            return res;
-          }
-          const pad = typeof mode.outputPad === "number" ? mode.outputPad : 1;
-          const statusText = mode.lastStatusText as { setPaddingX?: (n: number) => void } | undefined;
-          if (pad > 1 && typeof statusText?.setPaddingX === "function") statusText.setPaddingX(pad);
+        const res = controller.runAtTopLevel(() => status.apply(mode, args));
+        const message = args[0];
+        if (isLongStatusMessage(message)) {
+          controller.wrapLongStatus(message, mode.lastStatusSpacer, mode.lastStatusText, "status");
           return res;
         }
-        const originalChat = mode.chatContainer;
-        mode.chatContainer = { children: tail.children, addChild: (component: Component) => controller.insertRow(tail, tail.children.length, component), removeChild: (component: Component) => controller.remove(component) };
-        try {
-          const res = controller.aroundNativeNotice(() => status.apply(mode, args), 1, lastStatus, tail);
-          const statusText = mode.lastStatusText as { setPaddingX?: (n: number) => void } | undefined;
-          if (typeof statusText?.setPaddingX === "function") statusText.setPaddingX(0);
-          return res;
-        }
-        finally { mode.chatContainer = originalChat; }
+        const pad = typeof mode.outputPad === "number" ? mode.outputPad : 1;
+        const statusText = mode.lastStatusText as { setPaddingX?: (n: number) => void } | undefined;
+        if (pad > 1 && typeof statusText?.setPaddingX === "function") statusText.setPaddingX(pad);
+        return res;
       }));
       const custom = mode.addCustomEntryToChat;
       this.originalCustom.set(mode, custom);

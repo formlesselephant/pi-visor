@@ -387,8 +387,10 @@ test("live instance capture is idempotent; native status duplicate detection and
   const note = new Pi.AssistantMessageComponent({ role: "assistant", timestamp: 1000, content: [{ type: "thinking", thinking: "step" }, { type: "toolCall", id: "tool", name: "fixture_hold", arguments: {} }], stopReason: "toolUse" } as never);
   mode.streamingComponent = note; chat.addChild(note); chat.addChild(component());
   mode.showStatus("one status"); mode.showStatus("replacement status");
-  assert.equal(first.frames[0].group.entries.filter((entry) => entry.kind === "row").length, 3);
-  assert.ok(plain(first.frames[0].group).includes("replacement status"));
+  assert.equal(first.frames[0].group.entries.filter((entry) => entry.kind === "row").length, 1);
+  assert.equal(plain(first.frames[0].group).includes("replacement status"), false);
+  assert.ok(chat.render(100).map(stripTerminalSequences).join("\n").includes("replacement status"));
+  assert.equal(chat.render(100).map(stripTerminalSequences).join("\n").includes("one status"), false);
   const custom = new Text("custom before commentary", 0, 0);
   mode.addCustomEntryToChat(custom);
   assert.equal(first.frames[0].group.children[0], custom);
@@ -465,118 +467,54 @@ function warningRun(showWarning = nativeWarning) {
   return { ...h, group };
 }
 
-for (const method of ["showWarning", "showStatus", "showError"]) test(`native notice spacing: ${method} between tool result and Thought`, () => {
-  const { mode, grouping, group } = warningRun();
-  try {
-    mode[method](warningBody);
-    const warning = group.entries.at(-1)!.component;
-    if (method === "showError") assert.equal((warning as any).paddingX, 3);
-    const thought = new Pi.AssistantMessageComponent({ role: "assistant", content: [{ type: "thinking", thinking: "synthetic reasoning" }], stopReason: "stop" } as never);
-    group.addCommentary(thought);
-    const rows = group.render(100), plain = warningLines(rows);
-    const w = plain.findIndex((line) => line.includes(warningBody));
-    const t = plain.findIndex((line) => line.includes("Thought"));
-    assert.ok(w > 0 && t > w, plain.join("\n"));
-    let above = 0;
-    while (plain[w - above - 1] === "") above++;
-    assert.equal(plain.filter((line) => line.includes(warningBody)).length, 1);
-    const raw = warning.render(98).find((line) => line.includes(warningBody))!;
-    assert.ok(raw.includes("\x1b["));
-    assert.equal(withoutGuide(rows[w]), raw);
-    const spacing = [above, t - w - 1];
-    console.log(`${method} spacing (above/below):`, spacing.join("/"));
-    assert.deepEqual(spacing, [1, 1]);
-    group.setLayerExpanded(false);
-    assert.ok(!group.render(100).some((row) => row.includes(warningBody)));
-    group.setLayerExpanded(true);
-    assert.deepEqual(group.render(100), rows);
-    const click = (y: number) => group.handleMouse({ type: "click", button: "left", x: 5, y, screenX: 5, screenY: y,
-      width: 100, height: rows.length, shift: false, alt: false, ctrl: false });
-    assert.equal(click(w), undefined);
-    assert.equal(click(w + 1), undefined);
-    assert.equal(click(t)?.handled, true);
-    assert.ok(group.render(100).some((line) => line.includes("synthetic reasoning")));
-  } finally { grouping.dispose(); }
-});
-
-test("consecutive native warnings keep wrapped native rows and share one separator", () => {
-  const { mode, grouping, group } = warningRun();
-  try {
-    mode.showWarning(warningBody); mode.showWarning("second synthetic warning");
-    const width = 30, rows = group.render(width);
-    const first = group.entries[2].component.render(width - 4);
-    const second = group.entries[4].component.render(width - 4);
-    assert.ok(first.length > 1);
-    const start = rows.findIndex((line) => withoutGuide(line).slice(0, -2) === first[0]);
-    assert.ok(start >= 0);
-    assert.deepEqual(rows.slice(start, start + first.length).map((line) => withoutGuide(line).slice(0, -2)), first);
-    assert.equal(warningLines([rows[start + first.length]])[0], "");
-    assert.deepEqual(rows.slice(start + first.length + 1, start + first.length + 1 + second.length).map((line) => withoutGuide(line).slice(0, -2)), second);
-  } finally { grouping.dispose(); }
-});
-
-test("native Warning spacer becomes visible again when its paired row is no longer adjacent", () => {
+for (const method of ["showWarning", "showStatus", "showError"]) test(`native notices stay outside RunGroup: ${method} renders at top level aligned with outputPad`, () => {
   const { mode, grouping, group, chat } = warningRun();
   try {
-    mode.showWarning(warningBody);
-    const warning = group.entries.at(-1)!.component;
-    chat.removeChild(warning);
-    chat.addChild(new Text("replacement", 1, 0));
-    const lines = warningLines(group.render(100));
-    const replacement = lines.indexOf("replacement");
-    assert.ok(replacement > 3);
-    assert.deepEqual(lines.slice(replacement - 3, replacement), ["", "", ""]);
-    assert.notEqual(lines[replacement - 4], "");
-    (Pi.InteractiveMode.prototype as any).showError.call(mode, "synthetic error");
-    const withError = warningLines(group.render(100));
-    const error = withError.findIndex((line) => line.includes("synthetic error"));
-    assert.deepEqual(withError.slice(error - 3, error), ["", "", ""]);
-    assert.equal(withError[error - 4], "replacement");
+    mode[method](warningBody);
+    assert.equal(group.render(100).some((row) => row.includes(warningBody)), false, `${method} must not enter RunGroup`);
+    const notice = chat.children.at(-1)!;
+    assert.equal((notice as any).paddingX, 3);
+    assert.ok(chat.render(100).some((row) => row.includes(warningBody)));
+    // Collapsing RunGroup must keep top-level notice visible.
+    group.setLayerExpanded(false);
+    assert.ok(chat.render(100).some((row) => row.includes(warningBody)));
   } finally { grouping.dispose(); }
 });
 
-test("native notice spacing: continuous info coalesces, mixed wrapping preserves native rows", () => {
-  const { mode, grouping, group } = warningRun();
+test("native notices: continuous status coalesces at top level and mixed notices stay outside RunGroup", () => {
+  const { mode, grouping, group, chat } = warningRun();
   try {
     mode.showStatus("old info");
     const pair = [mode.lastStatusSpacer, mode.lastStatusText];
-    const count = group.entries.length;
+    const count = chat.children.length;
     mode.showStatus(warningBody);
     assert.equal(mode.lastStatusSpacer, pair[0]);
     assert.equal(mode.lastStatusText, pair[1]);
-    assert.equal(group.entries.length, count);
+    assert.equal(chat.children.length, count);
+    assert.equal(group.entries.length, 1, "RunGroup only holds the tool");
     // Pi paints the updated status before the next status call.
-    const firstPaint = pair[1].render(28).map(stripTerminalSequences).map((row: string) => row.trim());
-    assert.ok(firstPaint.length > 1);
-    assert.equal(firstPaint.join(" "), warningBody);
-    mode.showWarning("mixed warning body"); mode.showError("mixed error body"); mode.showStatus("new info after error");
+    const firstPaint = pair[1].render(80).map(stripTerminalSequences).map((row: string) => row.trim()).join(" ");
+    assert.equal(firstPaint, warningBody);
+    mode.showWarning("mixed warning body");
+    mode.showError("mixed error body");
+    mode.showStatus("new info after error");
     assert.notEqual(mode.lastStatusText, pair[1]);
-    const rows = group.render(30).map(withoutGuide);
-    const notices = group.entries.filter((e) => e.component.constructor.name === "ThemedText");
-    assert.equal(notices.length, 4);
-    let at = rows.indexOf(notices[0].component.render(28)[0]);
-    assert.ok(at > 0);
-    assert.ok(notices[0].component.render(28).length > 1);
-    for (const [index, entry] of notices.entries()) {
-      const native = entry.component.render(28);
-      assert.deepEqual(rows.slice(at, at + native.length), native);
-      at += native.length;
-      if (index < notices.length - 1) assert.equal(rows[at++].trim(), "");
-    }
-    assert.match(rows[at], /Collapse/);
-    assert.ok(!rows.some((row) => row.includes("old info")));
+    const rendered = chat.render(80).map(stripTerminalSequences).join("\n");
+    assert.equal(rendered.includes("old info"), false);
+    assert.ok(rendered.includes("mixed warning body"));
+    assert.ok(rendered.includes("mixed error body"));
+    assert.ok(rendered.includes("new info after error"));
+    assert.equal(group.entries.length, 1);
   } finally { grouping.dispose(); }
 });
 
-
-
-test("native Warning outside Run, unrecognized insertion, and capture teardown stay native", () => {
+test("native Warning outside Run, custom showWarning return value, and capture teardown stay native", () => {
   const flat = usageMode(nativeWarning);
   try {
-    const original = new Container();
-    nativeWarning.call({ chatContainer: original, ui: flat.mode.ui }, warningBody);
     flat.mode.showWarning(warningBody);
-    assert.deepEqual(flat.chat.render(50), original.render(50));
+    const notice = flat.chat.children.at(-1) as any;
+    assert.equal(notice.paddingX, 3);
+    assert.ok(flat.chat.render(50).map((r) => stripTerminalSequences(r).trim()).filter(Boolean).join(" ").includes(warningBody));
   } finally { flat.grouping.dispose(); }
   assert.equal(flat.mode.showWarning, nativeWarning);
   flat.chat.clear(); flat.mode.showWarning(warningBody);
@@ -585,19 +523,16 @@ test("native Warning outside Run, unrecognized insertion, and capture teardown s
   flat.grouping.dispose();
   assert.equal(flat.mode.showWarning, nativeWarning);
 
-  const failed = warningRun(function (this: any, text: string) {
+  const custom = warningRun(function (this: any, text: string) {
     this.chatContainer.addChild(new Spacer(1));
     this.chatContainer.addChild(new Text(text, 1, 0));
     return 42;
   });
   try {
-    assert.equal(failed.mode.showWarning(warningBody), 42);
-    const lines = warningLines(failed.group.render(100));
-    const w = lines.findIndex((line) => line.includes(warningBody));
-    assert.ok(w > 3);
-    assert.deepEqual(lines.slice(w - 3, w), ["", "", ""]);
-    assert.notEqual(lines[w - 4], "");
-  } finally { failed.grouping.dispose(); }
+    assert.equal(custom.mode.showWarning(warningBody), 42);
+    assert.equal(custom.group.render(100).some((row) => row.includes(warningBody)), false);
+    assert.ok(custom.chat.render(100).some((row) => row.includes(warningBody)));
+  } finally { custom.grouping.dispose(); }
 });
 // The Run's usage now lives on RunModel (cacheRead kept separate from cacheWrite). The fixtures only set cacheRead,
 // so mapping cacheRead to the legacy `cache` field keeps every expected number unchanged.

@@ -5,6 +5,7 @@ const INDENT = 2;
 const RIGHT_PAD = 2;
 
 export const LONG_STATUS_MIN_LINES = 4;
+export type NoticeKind = "status" | "warning" | "error";
 
 export function normalizeStatusLines(message: string): string[] {
   if (!message || !message.trim()) return [];
@@ -16,8 +17,8 @@ export function isLongStatusMessage(message: unknown): message is string {
 }
 
 /**
- * Lightweight collapsible container for long multi-line top-level `showStatus` / `notify(..., "info")` outputs.
- * Starts expanded so the user can read it immediately, then auto-collapses when subsequent transcript
+ * Lightweight collapsible container for long multi-line top-level `showStatus`, `showWarning`, and `showError`
+ * outputs. Starts expanded so the user can read it immediately, then auto-collapses when subsequent transcript
  * activity arrives (unless manually toggled).
  * Aligns flush with RunGroup & ThoughtGroup: `▾/▸/│/▴` at column 0, content at column 2, 2-col right margin.
  */
@@ -37,6 +38,7 @@ export class StatusGroup implements Component {
     originalChildren: readonly Component[],
     private readonly theme: ThemeSource,
     expanded = true,
+    readonly kind: NoticeKind = "status",
   ) {
     this.children = [...originalChildren];
     this.lines = normalizeStatusLines(message);
@@ -111,8 +113,21 @@ export class StatusGroup implements Component {
 
     const t = this.theme();
     const arrow = t.fg("accent", this._expanded ? "▾" : "▸");
-    const dot = t.fg("dim", "●");
-    const headLabel = t.fg("muted", "Status");
+    const dot = this.kind === "error"
+      ? t.fg("error", "✗")
+      : this.kind === "warning"
+        ? t.fg("warning", "●")
+        : t.fg("dim", "●");
+    const headLabel = this.kind === "error"
+      ? t.fg("error", "Error")
+      : this.kind === "warning"
+        ? t.fg("warning", "Warning")
+        : t.fg("muted", "Status");
+    const bodyColor = this.kind === "error"
+      ? "error"
+      : this.kind === "warning"
+        ? "warning"
+        : "dim";
     const countMeta = t.fg("muted", ` · ${this.lines.length} lines`);
     const preview = !this._expanded
       ? this.lines.find((line) => line.trim().length > 0)?.trim()
@@ -125,7 +140,7 @@ export class StatusGroup implements Component {
       const guide = t.fg("borderMuted", "│");
       const padRight = " ".repeat(Math.max(0, w - INDENT - innerWidth));
       for (const line of this.lines) {
-        const rows = line.length > 0 ? wrapped(t.fg("dim", line), innerWidth) : [""];
+        const rows = line.length > 0 ? wrapped(t.fg(bodyColor, line), innerWidth) : [""];
         for (const row of rows) {
           out.push(`${guide} ${fitLine(row, innerWidth)}${padRight}`);
         }

@@ -170,11 +170,33 @@ export function toolArgSummary(name: string, args: Record<string, unknown>): str
     case "TaskUpdate":
       return [args.taskId, args.status, args.subject ? truncateArg(args.subject, 60) : ""].filter(Boolean).join(" ");
     case "visor_plan": {
-      if (!Array.isArray(args.steps)) return "";
-      if (args.steps.length === 0) return "clear";
-      const nonSkipped = args.steps.filter((s) => !s || typeof s !== "object" || (s as { status?: unknown }).status !== "skipped");
-      const done = nonSkipped.filter((s) => s && typeof s === "object" && (s as { status?: unknown }).status === "completed").length;
-      return `${done}/${nonSkipped.length}`;
+      if (Array.isArray(args.steps)) {
+        if (args.steps.length === 0) return "clear";
+        const nonSkipped = args.steps.filter((s) => !s || typeof s !== "object" || (s as { status?: unknown }).status !== "skipped");
+        const done = nonSkipped.filter((s) => s && typeof s === "object" && (s as { status?: unknown }).status === "completed").length;
+        return `${done}/${nonSkipped.length}`;
+      }
+      if (Array.isArray(args.updates) && args.updates.length > 0) {
+        if (args.updates.length <= 2) {
+          const parts = args.updates
+            .map((u) => {
+              if (!u || typeof u !== "object") return "";
+              const rec = u as { step?: unknown; id?: unknown; status?: unknown; title?: unknown };
+              const ref = typeof rec.step === "number" ? `#${rec.step}` : typeof rec.id === "string" ? rec.id : "";
+              const status = typeof rec.status === "string" ? rec.status : "";
+              const title = typeof rec.title === "string" && rec.title.trim() ? truncateArg(rec.title.trim(), 24) : "";
+              const detail = status || title;
+              return [ref, detail].filter(Boolean).join(" ");
+            })
+            .filter(Boolean);
+          if (parts.length > 0) return parts.join(" · ");
+        }
+        return `${args.updates.length} updates`;
+      }
+      if (typeof args.title === "string" && args.title.trim()) {
+        return truncateArg(args.title.trim(), 40);
+      }
+      return "";
     }
     case "read":
     case "read_file":

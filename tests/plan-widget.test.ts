@@ -42,6 +42,23 @@ function clickAt(x: number, y: number, width: number, height: number, button: "l
   } as unknown as TuiMouseEvent;
 }
 
+function wheelAt(x: number, y: number, width: number, height: number, wheelDelta: number): TuiMouseEvent {
+  return {
+    type: "wheel",
+    button: "none",
+    x,
+    y,
+    screenX: x,
+    screenY: y,
+    width,
+    height,
+    shift: false,
+    alt: false,
+    ctrl: false,
+    wheelDelta,
+  } as unknown as TuiMouseEvent;
+}
+
 test("all 5 step statuses use exact glyphs and semantic theme colors", () => {
   const store = new PlanStore();
   const res = store.apply({
@@ -462,7 +479,7 @@ test("Plan prefix stays fixed and strips leading Plan with CJK/ASCII separators 
   assert.equal(visibleWidth(wideHeader), 100);
 });
 
-test("toolArgSummary formats visor_plan concisely", () => {
+test("toolArgSummary formats visor_plan concisely for steps and incremental updates", () => {
   assert.equal(toolArgSummary("visor_plan", { steps: [] }), "clear");
   assert.equal(
     toolArgSummary("visor_plan", {
@@ -474,4 +491,379 @@ test("toolArgSummary formats visor_plan concisely", () => {
     }),
     "1/2",
   );
+  assert.equal(
+    toolArgSummary("visor_plan", {
+      updates: [
+        { step: 1, status: "completed" },
+        { step: 2, status: "in_progress" },
+      ],
+    }),
+    "#1 completed · #2 in_progress",
+  );
+  assert.equal(
+    toolArgSummary("visor_plan", {
+      updates: [{ id: "verify", status: "completed" }],
+    }),
+    "verify completed",
+  );
+  assert.equal(
+    toolArgSummary("visor_plan", {
+      updates: [
+        { step: 1, status: "completed" },
+        { step: 2, status: "completed" },
+        { step: 3, status: "in_progress" },
+      ],
+    }),
+    "3 updates",
+  );
+});
+
+test("PlanStore incremental updates work by 1-based step or id, return progress anchors, and reject invalid updates atomically", () => {
+  const store = new PlanStore();
+
+  // Reject updates when no plan exists yet
+  const noPlan = store.apply({ updates: [{ step: 1, status: "completed" }] });
+  assert.equal(noPlan.ok, false);
+  assert.match(noPlan.error, /No existing plan/i);
+
+  // Create initial plan with ids
+  const created = store.apply({
+    title: "Refactor",
+    steps: [
+      { id: "scan", title: "Scan codebase", status: "in_progress" },
+      { id: "edit", title: "Edit module", status: "pending" },
+      { id: "test", title: "Run tests", status: "pending" },
+    ],
+  });
+  assert.equal(created.ok, true);
+  assert.equal(created.summary, 'Plan · Refactor updated: 0/3 completed · active #1 "Scan codebase" · next #2 "Edit module"');
+
+  // Reject mutually exclusive steps + updates, or neither
+  assert.equal(store.apply({ steps: [], updates: [{ step: 1, status: "completed" }] }).ok, false);
+  assert.equal(store.apply({}).ok, false);
+
+  // Update by 1-based step index and optional title tweak
+  const stepUpdate = store.apply({
+    updates: [
+      { step: 1, status: "completed" },
+      { step: 2, status: "in_progress", title: "Edit plan-widget" },
+    ],
+  });
+  assert.equal(stepUpdate.ok, true);
+  assert.equal(stepUpdate.summary, 'Plan · Refactor updated: 1/3 completed · active #2 "Edit plan-widget" · next #3 "Run tests"');
+  assert.equal(store.state!.title, "Refactor");
+  assert.equal(store.state!.steps[0].status, "completed");
+  assert.equal(store.state!.steps[1].status, "in_progress");
+  assert.equal(store.state!.steps[1].title, "Edit plan-widget");
+
+  // Update by id
+  const idUpdate = store.apply({
+    updates: [
+      { id: "edit", status: "completed" },
+      { id: "test", status: "in_progress" },
+    ],
+  });
+  assert.equal(idUpdate.ok, true);
+  assert.equal(idUpdate.summary, 'Plan · Refactor updated: 2/3 completed · active #3 "Run tests"');
+
+  // Atomic rejection: first update is valid, second is out of range -> nothing mutates
+  const badBatch = store.apply({
+    updates: [
+      { step: 3, status: "completed" },
+      { step: 9, status: "completed" },
+    ],
+  });
+  assert.equal(badBatch.ok, false);
+  assert.match(badBatch.error, /Valid steps:/);
+  assert.equal(store.state!.steps[2].status, "in_progress");
+
+  // Mismatched step + id rejected atomically
+  const mismatch = store.apply({
+    updates: [{ step: 1, id: "test", status: "completed" }],
+  });
+  assert.equal(mismatch.ok, false);
+  assert.equal(store.state!.steps[0].status, "completed");
+  assert.equal(store.state!.steps[2].status, "in_progress");
+});
+
+test("PlanWidget stale-plan nudge differentiates read-only vs progress tools, respects backoff/cap, and preserves structuredContent", async () => {
+  const handlers = new Map<string, Array<(event: unknown, ctx: unknown) => unknown>>();
+  type RegisteredTool = { name: string; execute: (...args: unknown[]) => Promise<{ isError?: boolean; content: Array<{ text: string }> }> };
+  let registeredTool: RegisteredTool | null = null;
+
+  const pi = {
+    on(event: string, fn: (event: unknown, ctx: unknown) => unknown) {
+      const list = handlers.get(event) ?? [];
+      list.push(fn);
+      handlers.set(event, list);
+      return () => {};
+    },
+    events: { on: () => () => {} },
+    registerTool(tool: RegisteredTool) {
+      registeredTool = tool;
+    },
+  };
+  const ctx = {
+    ui: {
+      setWidget() {},
+    },
+  };
+
+  const emit = (eventName: string, event: unknown) => {
+    let last: unknown;
+    for (const fn of handlers.get(eventName) ?? []) {
+      last = fn(event, ctx);
+    }
+    return last as { content?: Array<{ type: string; text?: string }>; structuredContent?: unknown } | undefined;
+  };
+
+  const host = new PlanWidget();
+  host.install(pi as never);
+  const tool = registeredTool as RegisteredTool | null;
+  assert.ok(tool);
+
+  emit("agent_start", {});
+  emit("turn_start", { turnIndex: 0 });
+  await tool.execute(
+    "call-plan-1",
+    {
+      steps: [
+        { title: "Inspect", status: "in_progress" },
+        { title: "Implement", status: "pending" },
+        { title: "Verify", status: "pending" },
+      ],
+    },
+    undefined,
+    undefined,
+    ctx,
+  );
+
+  const fireTool = (toolName: string, opts: { isError?: boolean; parentToolCallId?: string; structuredContent?: unknown } = {}) =>
+    emit("tool_result", {
+      type: "tool_result",
+      toolCallId: "tc",
+      toolName,
+      input: {},
+      content: [{ type: "text", text: "ok" }],
+      isError: Boolean(opts.isError),
+      ...(opts.parentToolCallId ? { parentToolCallId: opts.parentToolCallId } : {}),
+      ...(opts.structuredContent !== undefined ? { structuredContent: opts.structuredContent } : {}),
+    });
+
+  // Read-only exploration: 5 turns + 7 reads should NOT nudge yet (needs 7 turns + 10 tools)
+  for (let t = 1; t <= 5; t++) {
+    emit("turn_start", { turnIndex: t });
+    assert.equal(fireTool("read"), undefined);
+    if (t <= 2) assert.equal(fireTool("grep"), undefined);
+  }
+  // Nested calls (codemode) and errors are ignored / do not nudge
+  assert.equal(fireTool("edit", { parentToolCallId: "parent-1" }), undefined);
+
+  // Reach 7 turns + 10 read-only tools -> triggers 1st nudge, preserving structuredContent
+  emit("turn_start", { turnIndex: 6 });
+  assert.equal(fireTool("read"), undefined);
+  assert.equal(fireTool("read"), undefined);
+  emit("turn_start", { turnIndex: 7 });
+  const structured = { ok: true, count: 42 };
+  const firstNudge = fireTool("read", { structuredContent: structured });
+  assert.ok(firstNudge);
+  assert.deepEqual(firstNudge.structuredContent, structured);
+  assert.match(firstNudge.content?.[0]?.text ?? "", /\[visor_plan\] Plan is still at 0\/3.*active #1 "Inspect".*ignore if still working on it/);
+
+  // Same-turn parallel tool call does NOT nudge twice
+  assert.equal(fireTool("read"), undefined);
+
+  // 2nd nudge with progress tool ('edit') requires backoff: 5 + 2 = 7 turns AND 7 tools
+  for (let i = 1; i <= 6; i++) {
+    emit("turn_start", { turnIndex: 7 + i });
+    assert.equal(fireTool(i === 1 ? "edit" : "read"), undefined);
+  }
+  emit("turn_start", { turnIndex: 14 });
+  // Errored tool result does NOT nudge
+  assert.equal(fireTool("bash", { isError: true }), undefined);
+  // Next non-error tool in same turn triggers 2nd nudge
+  const secondNudge = fireTool("bash");
+  assert.ok(secondNudge);
+  assert.match(secondNudge.content?.[0]?.text ?? "", /\[visor_plan\] Plan is still at 0\/3/);
+
+  // Hard cap: 2 nudges max per run -> even after 15 more turns & tools, no 3rd nudge
+  for (let i = 1; i <= 15; i++) {
+    emit("turn_start", { turnIndex: 14 + i });
+    assert.equal(fireTool("edit"), undefined);
+  }
+
+  // New run + last step only (no pending steps) -> never nudges
+  emit("agent_start", {});
+  emit("turn_start", { turnIndex: 0 });
+  await tool.execute(
+    "call-plan-2",
+    {
+      updates: [
+        { step: 1, status: "completed" },
+        { step: 2, status: "completed" },
+        { step: 3, status: "in_progress" },
+      ],
+    },
+    undefined,
+    undefined,
+    ctx,
+  );
+  for (let i = 1; i <= 10; i++) {
+    emit("turn_start", { turnIndex: i });
+    assert.equal(fireTool("edit"), undefined);
+    assert.equal(fireTool("bash"), undefined);
+  }
+
+  host.dispose();
+});
+
+test("duplicate step ids are rejected, updates allow title-only renames, and standalone title updates subtitle", () => {
+  const store = new PlanStore();
+
+  // Standalone title fails when no plan exists
+  assert.equal(store.apply({ title: "No plan yet" }).ok, false);
+
+  // Duplicate id rejected on creation
+  const dup = store.apply({
+    steps: [
+      { id: "a", title: "First", status: "in_progress" },
+      { id: "a", title: "Second", status: "pending" },
+    ],
+  });
+  assert.equal(dup.ok, false);
+  assert.match(dup.error, /duplicate id "a"/i);
+  assert.equal(store.state, null);
+
+  // Valid plan
+  assert.equal(
+    store.apply({
+      title: "Phase 1",
+      steps: [
+        { id: "a", title: "First", status: "in_progress" },
+        { id: "b", title: "Second", status: "pending" },
+      ],
+    }).ok,
+    true,
+  );
+
+  // Update with title only preserves existing status
+  const renameStep = store.apply({ updates: [{ id: "a", title: "First (refined)" }] });
+  assert.equal(renameStep.ok, true);
+  assert.equal(store.state!.steps[0].title, "First (refined)");
+  assert.equal(store.state!.steps[0].status, "in_progress");
+
+  // Update with neither status nor title is rejected
+  const emptyUpdate = store.apply({ updates: [{ step: 1 }] });
+  assert.equal(emptyUpdate.ok, false);
+  assert.match(emptyUpdate.error, /at least 'status' or 'title'/i);
+
+  // Standalone title updates subtitle without altering steps
+  const renameTitle = store.apply({ title: "Plan: Phase 2" });
+  assert.equal(renameTitle.ok, true);
+  assert.equal(store.state!.title, "Phase 2");
+  assert.equal(store.state!.steps[0].title, "First (refined)");
+
+  // toolArgSummary formats title-only update and standalone title cleanly
+  assert.equal(toolArgSummary("visor_plan", { updates: [{ step: 2, title: "Clarify scope" }] }), "#2 Clarify scope");
+  assert.equal(toolArgSummary("visor_plan", { title: "Phase 2" }), "Phase 2");
+});
+
+test("long plans render an 8-step scrollable viewport with auto-follow, trapped wheel, and indicator paging", () => {
+  const store = new PlanStore();
+  let renders = 0;
+  const widget = new PlanWidgetComponent(store, () => plainTheme, () => { renders++; });
+
+  // 8 steps: no windowing, no indicators, wheel passes through to chat
+  store.apply({
+    steps: Array.from({ length: 8 }, (_, idx) => ({
+      title: `Short ${idx + 1}`,
+      status: idx === 0 ? "in_progress" : "pending",
+    })),
+  });
+  const shortLines = widget.render(48);
+  assert.equal(shortLines.length, 10); // top + 8 steps + bottom
+  assert.equal(shortLines.some((l) => l.includes("earlier") || l.includes("more")), false);
+  assert.equal(widget.handleMouse(wheelAt(4, 2, 48, shortLines.length, 1)), undefined);
+
+  // 14 steps with #6 active -> auto-follows at offset 3 (#4..#11 visible, 3 earlier, 3 more)
+  store.apply({
+    steps: Array.from({ length: 14 }, (_, idx) => ({
+      title: `Step ${idx + 1}`,
+      status: idx < 5 ? "completed" : idx === 5 ? "in_progress" : "pending",
+    })),
+  });
+  assert.equal(store.state!.scrollOffset, 3);
+  assert.equal(store.state!.manualScroll, false);
+
+  let lines = widget.render(48);
+  assert.equal(lines.length, 12); // top + ↑ earlier + 8 steps + ↓ more + bottom
+  assert.match(lines[1], /^│ ↑ 3 earlier\s+│$/);
+  assert.match(lines[2], /^│ ● Step 4\s+│$/);
+  assert.match(lines[9], /^│ ○ Step 11\s+│$/);
+  assert.match(lines[10], /^│ ↓ 3 more\s+│$/);
+  for (const line of lines) assert.equal(visibleWidth(line), 48);
+
+  // Wheel up (positive delta on macOS) scrolls up by 1 step inside box and enters manualScroll mode
+  const upRes = widget.handleMouse(wheelAt(10, 4, 48, lines.length, 3));
+  assert.equal(upRes?.handled, true);
+  assert.equal(upRes?.render, true);
+  assert.equal(store.state!.scrollOffset, 2);
+  assert.equal(store.state!.manualScroll, true);
+
+  // Model mid-run update does NOT yank the user away while manually browsing
+  store.apply({
+    updates: [
+      { step: 6, status: "completed" },
+      { step: 7, status: "in_progress" },
+    ],
+  });
+  assert.equal(store.state!.scrollOffset, 2);
+  assert.equal(store.state!.manualScroll, true);
+
+  // Scroll all the way to top (1 step per wheel tick); further wheel up stays trapped inside box
+  lines = widget.render(48);
+  assert.equal(widget.handleMouse(wheelAt(10, 4, 48, lines.length, 2))?.handled, true);
+  assert.equal(store.state!.scrollOffset, 1);
+  assert.equal(widget.handleMouse(wheelAt(10, 4, 48, lines.length, 2))?.handled, true);
+  assert.equal(store.state!.scrollOffset, 0);
+  lines = widget.render(48);
+  assert.equal(lines.length, 11); // top + 8 steps + ↓ 6 more + bottom (no ↑ row at top)
+  assert.match(lines[1], /^│ ● Step 1\s+│$/);
+  assert.match(lines[9], /^│ ↓ 6 more\s+│$/);
+  const atTopWheel = widget.handleMouse(wheelAt(10, 4, 48, lines.length, 1));
+  assert.equal(atTopWheel?.handled, true);
+  assert.equal(atTopWheel?.render, false);
+
+  // Clicking ↓ indicator row pages down by 4 without collapsing
+  const pageDown = widget.handleMouse(clickAt(6, 9, 48, lines.length));
+  assert.equal(pageDown?.handled, true);
+  assert.equal(store.state!.expanded, true);
+  assert.equal(store.state!.scrollOffset, 4);
+
+  // Scroll to bottom; further wheel down (negative delta) stays trapped inside box
+  lines = widget.render(48);
+  assert.equal(widget.handleMouse(clickAt(6, 10, 48, lines.length))?.handled, true);
+  assert.equal(store.state!.scrollOffset, 6);
+  lines = widget.render(48);
+  assert.equal(lines.length, 11); // top + ↑ 6 earlier + 8 steps + bottom (no ↓ row at bottom)
+  assert.match(lines[1], /^│ ↑ 6 earlier\s+│$/);
+  assert.match(lines[9], /^│ ○ Step 14\s+│$/);
+  const atBottomWheel = widget.handleMouse(wheelAt(10, 4, 48, lines.length, -2));
+  assert.equal(atBottomWheel?.handled, true);
+  assert.equal(atBottomWheel?.render, false);
+
+  // Clicking ↑ indicator row pages up by 4 without collapsing
+  assert.equal(widget.handleMouse(clickAt(6, 1, 48, lines.length))?.handled, true);
+  assert.equal(store.state!.expanded, true);
+  assert.equal(store.state!.scrollOffset, 2);
+
+  // Clicking header collapses, and re-expanding snaps back to auto-follow around #7 (offset 4)
+  lines = widget.render(48);
+  assert.equal(widget.handleMouse(clickAt(4, 0, 48, lines.length))?.handled, true);
+  assert.equal(store.state!.expanded, false);
+  assert.equal(widget.handleMouse(clickAt(4, 0, 48, widget.render(48).length))?.handled, true);
+  assert.equal(store.state!.expanded, true);
+  assert.equal(store.state!.manualScroll, false);
+  assert.equal(store.state!.scrollOffset, 4);
+  assert.ok(renders > 0);
 });

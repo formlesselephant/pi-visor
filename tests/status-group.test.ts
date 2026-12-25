@@ -225,3 +225,63 @@ test("StatusGroup integrates with /visor controls, TopLevelSpacing, and clean di
   assert.equal(mode.chatContainer.children.some((c: unknown) => isVisorGap(c as never)), false);
   assert.equal(mode.chatContainer.children.filter((c: unknown) => c instanceof ThemedText).length, 2);
 });
+
+test("long showWarning and showError stay outside active RunGroup, fold into semantic StatusGroup, and integrate with /visor errors", () => {
+  const mode = makeFakeMode();
+  mode.showWarning = function (message: string) {
+    this.chatContainer.addChild(new Spacer(1));
+    this.chatContainer.addChild(new ThemedText(() => themeModule.theme.fg("warning", `Warning: ${message}`), 1, 0));
+  };
+  mode.showError = function (message: string) {
+    this.chatContainer.addChild(new Spacer(1));
+    this.chatContainer.addChild(new ThemedText(() => themeModule.theme.fg("error", `Error: ${message}`), this.outputPad, 0));
+  };
+
+  const grouping = new RunGrouping();
+  grouping.capture(mode, mode.ui);
+  const controller = groupingForMode(mode)!;
+
+  try {
+    controller.begin();
+    const tool = new Pi.ToolExecutionComponent("bash", "t1", { command: "echo hi" }, {}, undefined, { requestRender() {} } as never, process.cwd());
+    mode.chatContainer.addChild(tool);
+    assert.equal(controller.frames.length, 1);
+
+    const longWarning = "Rate limit approached\nRetry 1/3 failed\nRetry 2/3 failed\nFalling back to secondary endpoint";
+    const longError = "Connection error\nAttempt 1: ECONNRESET\nAttempt 2: ECONNRESET\nAttempt 3: ECONNRESET";
+
+    mode.showWarning(longWarning);
+    mode.showError(longError);
+
+    // Neither notice enters the active RunGroup
+    assert.equal(controller.frames[0].group.entries.length, 1);
+
+    const groups = mode.chatContainer.children.filter((c: unknown): c is StatusGroup => c instanceof StatusGroup);
+    assert.equal(groups.length, 2);
+    const [warnGroup, errGroup] = groups;
+    assert.equal(warnGroup.kind, "warning");
+    assert.equal(errGroup.kind, "error");
+    assert.equal(warnGroup.expanded, false, "warning auto-collapsed when error arrived");
+    assert.equal(errGroup.expanded, true, "latest error starts expanded");
+
+    assert.match(stripTerminalSequences(warnGroup.render(80)[0]), /^▸ ● Warning · 4 lines · Rate limit approached/);
+    const errOpen = errGroup.render(80).map(stripTerminalSequences);
+    assert.match(errOpen[0], /^▾ ✗ Error · 4 lines/);
+    assert.match(errOpen[1], /^│ Connection error/);
+    assert.match(errOpen.at(-1)!, /^▴ Collapse/);
+
+    // /visor errors expands error StatusGroup and collapses warning StatusGroup
+    errGroup.setManualExpanded(false);
+    warnGroup.setManualExpanded(true);
+    controller.controlGroups("errors");
+    assert.equal(warnGroup.expanded, false);
+    assert.equal(errGroup.expanded, true);
+
+    // dispose() unwraps cleanly back to original [spacer, text] pairs
+    grouping.dispose();
+    assert.equal(mode.chatContainer.children.some((c: unknown) => c instanceof StatusGroup), false);
+    assert.equal(mode.chatContainer.children.filter((c: unknown) => c instanceof ThemedText).length, 2);
+  } finally {
+    grouping.dispose();
+  }
+});
