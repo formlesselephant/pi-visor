@@ -769,3 +769,45 @@ test("A: footer rendering uses durable frozen facts; metadata-free old history n
 
   grouping.dispose();
 });
+
+test("CustomMessageComponent stays at top level, closes idle RunGroup, and keeps chronological order", () => {
+  class CustomMessageComponent extends Text {}
+  const chat = new Container();
+  const controller = new TranscriptGrouping(chat, theme, () => {});
+  assert.ok(controller.install());
+  controller.begin();
+
+  // Case 1: idle settled tool followed by CustomMessageComponent (e.g. [ensemble] alert) then another tool.
+  const firstTool = component("t1");
+  chat.addChild(firstTool);
+  firstTool.updateResult({ content: [{ type: "text", text: "ok" }], isError: false });
+  assert.equal(controller.frames.length, 1);
+  assert.equal(controller.frames[0].group.expanded, true);
+
+  const custom1 = new CustomMessageComponent("[ensemble] alert 1", 0, 0);
+  chat.addChild(custom1);
+  assert.ok(chat.children.includes(custom1), "CustomMessageComponent must be placed at top level");
+  assert.ok(!controller.frames[0].group.children.includes(custom1), "CustomMessageComponent must not enter RunGroup");
+  assert.equal(controller.frames[0].group.expanded, false, "idle RunGroup auto-collapses before top-level custom message");
+
+  const secondTool = component("t2");
+  chat.addChild(secondTool);
+  assert.equal(controller.frames.length, 2, "tool after CustomMessageComponent starts a new RunGroup below it");
+  assert.ok(
+    chat.children.indexOf(controller.frames[0].group) < chat.children.indexOf(custom1) &&
+    chat.children.indexOf(custom1) < chat.children.indexOf(controller.frames[1].group),
+    "chronological order: RunGroup 1 -> CustomMessageComponent -> RunGroup 2",
+  );
+
+  // Case 2: while secondTool is still running, another CustomMessageComponent still stays at top level
+  // and defers collapsing RunGroup 2 until secondTool finishes.
+  const custom2 = new CustomMessageComponent("[ensemble] alert 2", 0, 0);
+  chat.addChild(custom2);
+  assert.ok(chat.children.includes(custom2));
+  assert.ok(!controller.frames[1].group.children.includes(custom2));
+  assert.equal(controller.frames[1].group.expanded, true, "RunGroup with running tool stays open until tool finishes");
+
+  secondTool.updateResult({ content: [{ type: "text", text: "done" }], isError: false });
+  assert.equal(controller.frames[1].group.expanded, false, "RunGroup auto-collapses once its running tool finishes");
+  controller.dispose();
+});

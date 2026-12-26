@@ -273,6 +273,13 @@ export class TranscriptGrouping {
       this.observeTool(component, id);
       return;
     }
+    if (kind === "CustomMessageComponent") {
+      this.collapsePendingStatuses();
+      this.thoughts.closePending(this.live && !this.rebuilding);
+      if (this.current) this.closeCurrentSegmentForBody();
+      this.original.addChild.call(this.chat, component);
+      return;
+    }
     if (this.bypassGroupAdd === 0 && this.current?.acceptsRows) {
       this.current.group.addRow(component);
       this.owners.set(component, this.current);
