@@ -285,3 +285,29 @@ test("long showWarning and showError stay outside active RunGroup, fold into sem
     grouping.dispose();
   }
 });
+
+test("TopLevelSpacing preserves AssistantMessageComponent leading blank row directly below a user prompt", () => {
+  const mode = makeFakeMode();
+  const grouping = new RunGrouping();
+  grouping.capture(mode, mode.ui);
+
+  try {
+    mode.chatContainer.addChild(new Pi.UserMessageComponent("direct question", undefined, 2));
+    const reply = new Pi.AssistantMessageComponent(
+      { role: "assistant", content: [{ type: "text", text: "Direct answer without tools or thought." }], stopReason: "stop", timestamp: 2000 } as never,
+      true,
+      undefined,
+      undefined,
+      2,
+    );
+    mode.chatContainer.addChild(reply);
+    mode.chatContainer.render(80);
+
+    const firstInner = (reply as unknown as { contentContainer?: { children?: Array<{ constructor?: { name?: string }; lines?: number }> } }).contentContainer?.children?.[0];
+    assert.equal(firstInner?.constructor?.name, "Spacer");
+    assert.equal(firstInner?.lines, 1, "native leading Spacer(1) must not be zeroed out below gray box");
+    assert.equal(stripTerminalSequences(reply.render(80)[0]).trim(), "", "first rendered row of prose stays blank");
+  } finally {
+    grouping.dispose();
+  }
+});

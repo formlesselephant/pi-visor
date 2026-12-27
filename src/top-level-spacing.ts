@@ -54,7 +54,11 @@ export function isGrayBox(component: Component): boolean {
 
 /**
  * Top-level transcript spacing rule (inside RunGroup tool lists stays untouched):
- * - Directly below a native gray box (user prompt, compaction/branch summary, default custom box): tight (0 blank rows).
+ * - Visor groups (RunGroup / ThoughtGroup / StatusGroup) and AssistantMessageComponents that begin
+ *   with a standalone ThoughtLine directly below a native gray box (user prompt, compaction/branch
+ *   summary, default custom box): tight (0 blank rows).
+ * - Plain prose AssistantMessageComponent (no tools, no leading thought): always keeps its native
+ *   leading Spacer(1) so prose directly below a gray box retains 1 blank separator row.
  * - Otherwise (after Thought, Commentary, Markdown, another tool bar, etc.): exactly 1 blank row.
  * Uses real Spacer(1) gap children and toggles native leading Spacer.lines (0/1) so Container.handleMouse stays aligned.
  */
@@ -99,11 +103,14 @@ export class TopLevelSpacing {
           i--;
         }
       } else if (child.constructor?.name === "AssistantMessageComponent") {
-        const firstInner = (child as { contentContainer?: { children?: Component[] } }).contentContainer?.children?.[0];
+        const inner = (child as { contentContainer?: { children?: Component[] } }).contentContainer?.children;
+        const firstInner = inner?.[0];
         if (firstInner?.constructor?.name === "Spacer") {
           const spacer = firstInner as Spacer;
           const spacerLines = firstInner as unknown as { lines: number };
-          if (prev && isGrayBox(prev)) {
+          const firstContent = inner?.find((c) => c.constructor?.name !== "Spacer");
+          const startsWithThought = Boolean((firstContent as { __visorThoughtLine?: boolean } | undefined)?.__visorThoughtLine);
+          if (prev && isGrayBox(prev) && startsWithThought) {
             if (spacerLines.lines !== 0) {
               spacerLines.lines = 0;
               this.suppressedLeadingSpacers.add(spacer);
